@@ -72,9 +72,16 @@ export const defaultSettings = Object.freeze({
         medium: '',
         small: '',
     },
+    extBlocksPromptRoutingEnabled: false,
+    extBlocksPromptBindings: {
+        big: { styleId: '', prefixId: '', suffixId: '' },
+        medium: { styleId: '', prefixId: '', suffixId: '' },
+        small: { styleId: '', prefixId: '', suffixId: '' },
+    },
     censorOnGenerate: false,
     prettyErrorImages: false,
     imageActionPosition: 'top-right',
+    showRegenerationMenu: true,
     imageContextEnabled: false,
     imageContextCount: 1,
     styles: [],
@@ -616,10 +623,20 @@ export function getSettings() {
         medium: String(rawExtBlocksBindings?.medium || ''),
         small: String(rawExtBlocksBindings?.small || ''),
     };
+    settings.extBlocksPromptBindings = normalizeExtBlocksPromptBindings(settings.extBlocksPromptBindings);
 
     migrateNovelaiPresetsFormat(settings);
 
     return settings;
+}
+
+// Empty means active; __none__ disables the extension preset for that component.
+export function normalizeExtBlocksPromptBindings(raw) {
+    return Object.fromEntries(['big', 'medium', 'small'].map(preset => [preset,
+        Object.fromEntries(['styleId', 'prefixId', 'suffixId'].map(key => [key,
+            typeof raw?.[preset]?.[key] === 'string' ? raw[preset][key].trim() : '',
+        ])),
+    ]));
 }
 export function saveSettings() {
     const context = SillyTavern.getContext();

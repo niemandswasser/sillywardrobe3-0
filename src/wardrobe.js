@@ -25,6 +25,8 @@ import {
 } from './utils.js';
 import { callVisionApi, DEFAULT_VISION_PROMPT } from './vision.js';
 import { renderWardrobeBulkCleanup } from './wardrobeBulkUi.js';
+import { createWardrobeImageStorage, collectWardrobeImageEntries, embeddedWardrobeImage, WARDROBE_IMAGE_FOLDER } from './wardrobeStorage.js';
+import { renderWardrobeStorageStatus } from './wardrobeStorageUi.js';
 
 // ── Constants ──
 
@@ -429,6 +431,52 @@ function swSortOutfits(arr, activeId) {
 }
 
 const swSharedCache = { bot: { b64: null, id: null }, user: { b64: null, id: null } };
+const swPersonalImageCache = { bot: null, user: null };
+let swStorageInstance = null;
+let swStorageSettingsDispose = null;
+let swFileDeletionInProgress = false;
+function swImageStorage() {
+    if (!swStorageInstance) swStorageInstance = createWardrobeImageStorage({
+        getSettings: swGetSettings,
+        getHeaders: () => SillyTavern.getContext().getRequestHeaders(),
+        hash: async bytes => {
+            const sha256 = SillyTavern.libs?.sha256;
+            if (typeof sha256 === 'function') return sha256(bytes);
+            if (globalThis.crypto?.subtle) {
+                const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+                return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+            }
+            throw new Error('SillyTavern SHA-256 is unavailable');
+        },
+        save: swSave,
+        onError: error => iigLog('WARN', 'Wardrobe file migration:', error.message),
+    });
+    return swStorageInstance;
+}
+export async function swMigrateWardrobeImages({ silent = false } = {}) {
+    if (swFileDeletionInProgress) throw new Error('Дождитесь завершения удаления файлов');
+    const storage = swImageStorage();
+    const pending = storage.getStatus().remaining;
+    if (pending && !storage.busy && !silent) toastr.info(`Переношу картинки нарядов из настроек в файлы: ${pending}. Сначала создаётся снимок настроек.`, 'Гардероб', { timeOut: 6000 });
+    const report = await storage.migrate();
+    if (pending) {
+        if (swOpen) swRender();
+        swUpdatePromptInjection();
+        if (!silent) {
+            if (report.remaining) toastr.warning('Не все картинки перенесены. Исходники оставлены в настройках. Повторить: настройки расширения → Референсы → Гардероб → «Перенести картинки в файлы».', 'Гардероб', { timeOut: 10000 });
+            else toastr.success('Картинки нарядов теперь хранятся файлами. Настройки сохраняются без base64.', 'Гардероб', { timeOut: 6000 });
+        }
+    }
+    return report;
+}
+async function swPrepareOutfitsForCopy(outfits) {
+    if (outfits.some(embeddedWardrobeImage)) throw new Error('Сначала запустите или завершите перенос картинок: настройки расширения → Референсы → Гардероб → «Перенести картинки в файлы». Наряды не изменены.');
+}
+export function bindWardrobeStorageSettings() {
+    swStorageSettingsDispose?.(); swStorageSettingsDispose = null;
+    const root = document.getElementById('iig_wardrobe_storage_settings');
+    if (root) swStorageSettingsDispose = renderWardrobeStorageStatus(root, swImageStorage(), () => swMigrateWardrobeImages());
+}
 let swPersonasModule = null;
 function swSave() { SillyTavern.getContext().saveSettingsDebounced(); }
 function swCharName() {
@@ -727,8 +775,11 @@ async function swMigrateToSharedUnlocked(side, { silent = false } = {}) {
     if (!silent) toastr.info(`Добавляю ${pending.length} ${swPlural(pending.length, 'наряд', 'наряда', 'нарядов')} в общий гардероб…`, 'Гардероб', { timeOut: 4000 });
     let done = 0;
     let failed = 0;
+    let deferred = 0;
     for (const o of pending) {
         try {
+            // Legacy images are moved only by the explicit migration button, not by shared sync.
+            if (embeddedWardrobeImage(o)) { deferred++; continue; }
             const item = {
                 id: uid(), srcId: o.id, name: o.name || 'Без имени',
                 description: o.description || '', type: swTypeOf(o),
@@ -737,21 +788,12 @@ async function swMigrateToSharedUnlocked(side, { silent = false } = {}) {
             if (o.tryOnSide) item.tryOnSide = o.tryOnSide;
 
             let stored = false;
-            if (o.imagePath && !o.base64) {
+            if (o.imagePath && !embeddedWardrobeImage(o)) {
                 item.imagePath = o.imagePath;
                 stored = true;
-            } else if (o.base64) {
-                try {
-                    const image = await swCompressBase64Image(o.base64, s.maxDimension, 0.82);
-                    item.imagePath = await swSaveRefImageToFile(image, cfg.fileLabel() + (o.name || 'item'));
-                    stored = true;
-                } catch (error) {
-                    iigLog('WARN', 'shared wardrobe import file store failed, fallback to base64:', error.message);
-                }
             }
-            if (!stored) item.base64 = o.base64 || '';
-            // Batch cleanup can run while an image import is awaiting storage.
-            // Do not re-add a source removed during that await.
+            if (!stored) { failed++; continue; }
+            // Honor deleted sources and avoid importing an existing shared copy.
             if (s.sharedDeletedSourceIds[side].includes(String(o.id)) || swSharedHasSrc(side, o.id)) continue;
             cfg.list().push(item);
             done++;
@@ -765,6 +807,7 @@ async function swMigrateToSharedUnlocked(side, { silent = false } = {}) {
     swSave();
     await swPreloadSharedActive(side);
     if (!silent) toastr.success(`Добавлено: ${done}${failed ? `, не удалось: ${failed}` : ''}. Оригиналы сохранены.`, 'Гардероб', { timeOut: 5000 });
+    if (!silent && deferred) toastr.info(`Старых картинок в настройках: ${deferred}. Сначала нажмите «Перенести картинки в файлы» в настройках гардероба.`, 'Гардероб');
     if (silent && failed) iigLog('WARN', `Automatic shared wardrobe sync: ${done} added, ${failed} failed`);
     return done;
 }
@@ -779,17 +822,10 @@ async function swMigrateToShared(side, options = {}) {
 
 
 async function swSaveRefImageToFile(base64, label) {
-    const ctx = SillyTavern.getContext();
-    const safeName = label.replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 40);
-    const filename = `sw_${safeName}_${Date.now()}`;
-    const response = await fetch('/api/images/upload', {
-        method: 'POST', headers: ctx.getRequestHeaders(),
-        body: JSON.stringify({ image: base64, format: 'png', ch_name: 'iig_refs', filename }),
-    });
-    if (!response.ok) throw new Error(`Upload failed: ${response.status}`);
-    const result = await response.json();
-    iigLog('INFO', `Wardrobe image saved: ${result.path}`);
-    return result.path;
+    if (swFileDeletionInProgress) throw new Error('Дождитесь завершения удаления файлов');
+    const path = await swImageStorage().store(base64);
+    iigLog('INFO', `Wardrobe image saved and verified: ${path}`);
+    return path;
 }
 
 function swCompressBase64Image(base64, maxDim, quality = 0.85) {
@@ -1727,41 +1763,22 @@ function swOpenOutfitForm({ mode, view, base64 = null, item = null, defaultName 
             const useGen = picked === 'gen' && !!genB64;
             const saveAsTryOn = !isBuild || panel.querySelector('#sw-build-result-kind')?.value !== 'outfit';
             if (isEdit) {
-                item.name = name; item.type = type; item.description = desc;
                 const replacementB64 = useGen ? genB64 : (origChanged ? origB64 : null);
                 if (replacementB64) {
-                    let stored = false;
-                    if (view.shared) {
-                        try {
-                            const jpeg = await swCompressBase64Image(replacementB64, swGetSettings().maxDimension, 0.85);
-                            const prefix = view.side === 'bot' ? 'sw_bot_' : 'sw_user_';
-                            item.imagePath = await swSaveRefImageToFile(jpeg, prefix + name);
-                            delete item.base64;
-                            stored = true;
-                        } catch (err) { iigLog('WARN', 'try-on file store failed, fallback to base64:', err.message); }
-                    }
-                    if (!stored) { item.base64 = await swShrinkForStore(replacementB64); delete item.imagePath; }
+                    const path = await swSaveRefImageToFile(useGen ? await swShrinkForStore(replacementB64) : replacementB64, name);
+                    item.imagePath = path;
+                    delete item.base64;
                     if (useGen && genSide) item.tryOnSide = genSide;
                     swSharedCache[view.side].b64 = null; swSharedCache[view.side].id = null;
                 }
+                item.name = name; item.type = type; item.description = desc;
                 swSave();
                 if (view.shared) swPreloadSharedActive(view.side);
             } else {
                 const newItem = { id: uid(), name, type, description: desc, addedAt: Date.now() };
                 const imgB64 = useGen ? genB64 : origB64;
                 if (useGen && genSide && saveAsTryOn) newItem.tryOnSide = genSide;
-                if (view.shared) {
-                    let stored = false;
-                    try {
-                        const jpeg = await swCompressBase64Image(imgB64, swGetSettings().maxDimension, 0.82);
-                        const prefix = view.side === 'bot' ? 'sw_bot_' : 'sw_user_';
-                        newItem.imagePath = await swSaveRefImageToFile(jpeg, prefix + name);
-                        stored = true;
-                    } catch (err) { iigLog('WARN', 'shared file store failed, fallback to base64:', err.message); }
-                    if (!stored) newItem.base64 = useGen ? await swShrinkForStore(imgB64) : imgB64;
-                } else {
-                    newItem.base64 = useGen ? await swShrinkForStore(imgB64) : imgB64;
-                }
+                newItem.imagePath = await swSaveRefImageToFile(useGen ? await swShrinkForStore(imgB64) : imgB64, name);
                 view.add(newItem);
                 if (view.shared) swPreloadSharedActive(view.side);
                 else await swMigrateToShared(view.side, { silent: true });
@@ -1951,59 +1968,68 @@ function swOpenQuickSettings() {
 
 // ── Maintenance ──
 
-function swCollectReferencedFiles() {
+function swCollectReferencedFiles(folder = WARDROBE_IMAGE_FOLDER) {
+    if (![WARDROBE_IMAGE_FOLDER, 'iig_refs'].includes(folder)) throw new Error('Unsupported image folder');
     const ctx = SillyTavern.getContext();
     const referenced = new Set();
-    let dir = '/user/images/iig_refs/';
+    const dir = `/user/images/${folder}/`;
     const addRef = (p) => {
         if (!p || typeof p !== 'string') return;
+        try { p = new URL(p, window.location.href).pathname; } catch { return; }
+        if (!p.startsWith(dir)) return;
         const i = p.lastIndexOf('/');
         const base = i >= 0 ? p.slice(i + 1) : p;
         if (base) referenced.add(base);
-        if (i > 0 && p.includes('iig_refs')) dir = p.slice(0, i + 1);
     };
     const sw = ctx.extensionSettings?.[SW];
     if (sw) {
-        for (const o of (sw.sharedUserWardrobe || [])) addRef(o.imagePath);
-        for (const o of (sw.sharedBotWardrobe || [])) addRef(o.imagePath);
-        for (const w of Object.values(sw.wardrobes || {})) {
-            if (!w) continue;
-            for (const side of ['bot', 'user']) for (const o of (w[side] || [])) addRef(o.imagePath);
-        }
-        for (const outfits of Object.values(sw.personaWardrobes || {})) {
-            for (const o of (outfits || [])) addRef(o.imagePath);
-        }
+        for (const { item } of collectWardrobeImageEntries(sw)) addRef(item.imagePath);
     }
 
     const iig = ctx.extensionSettings?.[MODULE_NAME];
     if (iig) {
-        addRef(iig.charRef?.imagePath);
-        addRef(iig.userRef?.imagePath);
-        for (const n of (iig.npcReferences || [])) addRef(n?.imagePath);
+        const stack = [iig], seen = new Set();
+        while (stack.length) {
+            const entry = stack.pop();
+            if (seen.has(entry)) continue;
+            seen.add(entry);
+            for (const [key, value] of Object.entries(entry)) {
+                if (key === 'imagePath') addRef(value);
+                else if (value && typeof value === 'object') stack.push(value);
+            }
+        }
     }
     return { referenced, dir };
 }
 
-async function swScanOrphans() {
+async function swScanOrphans(folder = WARDROBE_IMAGE_FOLDER) {
+    if (swImageStorage().busy) throw new Error('Дождитесь завершения переноса или сохранения картинок, затем повторите сканирование.');
     const ctx = SillyTavern.getContext();
-    const { referenced, dir } = swCollectReferencedFiles();
+    const { referenced, dir } = swCollectReferencedFiles(folder);
     const resp = await fetch('/api/images/list', {
         method: 'POST',
         headers: ctx.getRequestHeaders ? ctx.getRequestHeaders() : { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder: 'iig_refs', sortField: 'date', sortOrder: 'desc' }),
+        body: JSON.stringify({ folder, sortField: 'date', sortOrder: 'desc' }),
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const files = await resp.json();
-    const list = Array.isArray(files) ? files.filter(f => typeof f === 'string') : [];
+    const list = Array.isArray(files) ? files.filter(f => typeof f === 'string' && !/[\/\\]/.test(f) && f !== '.' && f !== '..') : [];
     const orphans = list.filter(f => !referenced.has(f));
     return { orphans, totalFiles: list.length, referencedCount: referenced.size, dir };
 }
 
 async function swDeleteFiles(dir, filenames) {
+    if (!/^\/user\/images\/(silly_wardrobe|iig_refs)\/$/.test(dir)) throw new Error('Unsupported image folder');
+    if (swImageStorage().busy || swFileDeletionInProgress) throw new Error('Дождитесь завершения переноса или сохранения картинок.');
+    swFileDeletionInProgress = true;
     const ctx = SillyTavern.getContext();
     let ok = 0, fail = 0;
+    try {
     for (const f of filenames) {
         try {
+            if (/[\/\\]/.test(f) || f === '.' || f === '..') { fail++; continue; }
+            const folder = dir.split('/').filter(Boolean).at(-1);
+            if (swCollectReferencedFiles(folder).referenced.has(f)) { fail++; continue; }
             const r = await fetch('/api/images/delete', {
                 method: 'POST',
                 headers: ctx.getRequestHeaders ? ctx.getRequestHeaders() : { 'Content-Type': 'application/json' },
@@ -2013,6 +2039,7 @@ async function swDeleteFiles(dir, filenames) {
         } catch (e) { fail++; iigLog('WARN', 'delete file failed:', f, e.message); }
     }
     return { ok, fail };
+    } finally { swFileDeletionInProgress = false; }
 }
 
 function swMaintenanceOwners() {
@@ -2195,13 +2222,17 @@ function swRenderDistributionLegacy(body) {
         body.querySelector('.sw-target-all')?.addEventListener('click', () => { for (const owner of visibleTargets) selectedTargets.add(owner.key); render(); });
         body.querySelector('.sw-target-none')?.addEventListener('click', () => { selectedTargets.clear(); render(); });
 
-        const distribute = (move) => {
+        const distribute = async (move) => {
             const targets = owners.filter(owner => selectedTargets.has(owner.key) && owner.key !== sourceKey);
             const picked = outfits.filter(outfit => selectedOutfits.has(outfit?.id));
             if (!picked.length) { toastr.info('Выберите хотя бы один наряд', 'Обслуживание гардероба'); return; }
             if (!targets.length) { toastr.info('Выберите хотя бы одного получателя', 'Обслуживание гардероба'); return; }
             if (move && !confirm(`Перенести ${picked.length} ${swPlural(picked.length, 'наряд', 'наряда', 'нарядов')} в ${targets.length} ${swPlural(targets.length, 'гардероб', 'гардероба', 'гардеробов')}?`)) return;
-
+            for (const button of body.querySelectorAll('.sw-dist-copy, .sw-dist-move')) button.disabled = true;
+            try {
+            await swPrepareOutfitsForCopy(picked);
+            if (!body.isConnected) return;
+            if (picked.some(outfit => !current.list().includes(outfit))) throw new Error('Список нарядов изменился. Выберите вещи заново.');
             const now = Date.now();
             for (const target of targets) {
                 const targetList = target.list();
@@ -2224,7 +2255,8 @@ function swRenderDistributionLegacy(body) {
             swUpdatePromptInjection();
             if (swOpen) swRender();
             toastr.success(`${move ? 'Перенесено' : 'Скопировано'}: ${picked.length} × ${targets.length}`, 'Обслуживание гардероба');
-            render();
+            } catch (error) { toastr.error(error.message, 'Гардероб'); }
+            finally { if (body.isConnected) render(); }
         };
         body.querySelector('.sw-dist-copy')?.addEventListener('click', () => distribute(false));
         body.querySelector('.sw-dist-move')?.addEventListener('click', () => distribute(true));
@@ -2331,11 +2363,16 @@ function swRenderDistribution(body) {
         body.querySelector('.sw-target-personas')?.addEventListener('click', () => { if (selectablePersonas.length > 20 && !confirm(`Добавить все персоны (${selectablePersonas.length}) в получатели?`)) return; for (const owner of selectablePersonas) selectedTargets.add(owner.key); render(); });
         body.querySelector('.sw-target-none')?.addEventListener('click', () => { selectedTargets.clear(); render(); });
 
-        const distribute = (move) => {
+        const distribute = async (move) => {
             const targets = owners.filter(owner => selectedTargets.has(owner.key) && owner.key !== sourceKey);
             const picked = outfits.filter(outfit => selectedOutfits.has(outfit?.id));
             if (!picked.length || !targets.length) return;
             if (move && !confirm(`Перенести ${picked.length} ${swPlural(picked.length, 'наряд', 'наряда', 'нарядов')} в ${targets.length} ${swPlural(targets.length, 'гардероб', 'гардероба', 'гардеробов')}?`)) return;
+            for (const button of body.querySelectorAll('.sw-dist-copy, .sw-dist-move')) button.disabled = true;
+            try {
+            await swPrepareOutfitsForCopy(picked);
+            if (!body.isConnected) return;
+            if (picked.some(outfit => !current.list().includes(outfit))) throw new Error('Список нарядов изменился. Выберите вещи заново.');
             const now = Date.now();
             for (const target of targets) for (const outfit of picked) {
                 const clone = structuredClone(outfit); clone.id = uid(); clone.addedAt = now; delete clone.lastWorn; target.list().push(clone);
@@ -2347,7 +2384,8 @@ function swRenderDistribution(body) {
             }
             swSave(); swUpdatePromptInjection(); if (swOpen) swRender();
             toastr.success(`${move ? 'Перенесено' : 'Скопировано'}: ${picked.length} × ${targets.length}`, 'Обслуживание гардероба');
-            render();
+            } catch (error) { toastr.error(error.message, 'Гардероб'); }
+            finally { if (body.isConnected) render(); }
         };
         body.querySelector('.sw-dist-copy')?.addEventListener('click', () => distribute(false));
         body.querySelector('.sw-dist-move')?.addEventListener('click', () => distribute(true));
@@ -2377,6 +2415,7 @@ function swOpenMaintenance(tab) {
 
     function close() {
         document.removeEventListener('keydown', maintEsc, true);
+        body._swDisposeStorageUi?.();
         if (ov.open && typeof ov.close === 'function') ov.close();
         ov.remove();
     }
@@ -2390,6 +2429,7 @@ function swOpenMaintenance(tab) {
     let curTab = null;
     function show(which) {
         if (which === curTab) return;
+        body._swDisposeStorageUi?.(); body._swDisposeStorageUi = null;
         curTab = which;
         body.classList.toggle('sw-bulk-body', which === 'bulk');
         for (const t of panel.querySelectorAll('.sw-maint-tab')) t.classList.toggle('sw-maint-tab-active', t.dataset.mt === which);
@@ -2412,20 +2452,30 @@ function swOpenMaintenance(tab) {
     show(['cleanup', 'distribution', 'bulk'].includes(tab) ? tab : 'dedup');
 }
 
-function swRenderCleanup(body) {
+function swRenderCleanup(outerBody) {
+    outerBody.innerHTML = '';
+    const storageRoot = document.createElement('div');
+    const body = document.createElement('div');
+    outerBody.append(storageRoot, body);
+    outerBody._swDisposeStorageUi = renderWardrobeStorageStatus(storageRoot, swImageStorage(), () => swMigrateWardrobeImages());
+    let folder = WARDROBE_IMAGE_FOLDER;
     const selected = new Set();
     let state = null;
 
     async function scan() {
         body.innerHTML = `<div class="sw-cleanup-loading"><i class="fa-solid fa-spinner fa-spin"></i> Сканирование…</div>`;
-        try { state = await swScanOrphans(); selected.clear(); for (const f of state.orphans) selected.add(f); render(); }
-        catch (e) { body.innerHTML = `<div class="sw-cleanup-err">Ошибка: ${esc(e.message)}</div>`; }
+        try { state = await swScanOrphans(folder); selected.clear(); for (const f of state.orphans) selected.add(f); render(); }
+        catch (e) {
+            body.innerHTML = `<div class="sw-cleanup-err">${esc(e.message)}</div><button type="button" class="menu_button sw-cleanup-retry">Повторить сканирование</button>`;
+            body.querySelector('.sw-cleanup-retry').onclick = scan;
+        }
     }
 
     function render() {
         const { orphans, totalFiles, referencedCount, dir } = state;
-        let h = `<div class="sw-cleanup-info">Используется: <b>${referencedCount}</b> · Лишних: <b>${orphans.length}</b> · Всего в папке: ${totalFiles}</div>`;
-        if (orphans.length === 0) { h += `<div class="sw-cleanup-empty"><i class="fa-solid fa-circle-check"></i> Лишних файлов нет — всё используется.</div>`; body.innerHTML = h; return; }
+        let h = `<label class="sw-storage-folder">Папка файлов<select class="text_pole"><option value="silly_wardrobe" ${folder === WARDROBE_IMAGE_FOLDER ? 'selected' : ''}>Наряды (silly_wardrobe)</option><option value="iig_refs" ${folder === 'iig_refs' ? 'selected' : ''}>Старые референсы (iig_refs)</option></select></label><div class="sw-cleanup-info">Используется: <b>${referencedCount}</b> · Лишних: <b>${orphans.length}</b> · Всего в папке: ${totalFiles}</div>`;
+        const bindFolder = () => { body.querySelector('.sw-storage-folder select').onchange = event => { folder = event.target.value; scan(); }; };
+        if (orphans.length === 0) { h += `<div class="sw-cleanup-empty"><i class="fa-solid fa-circle-check"></i> Лишних файлов нет — всё используется.</div>`; body.innerHTML = h; bindFolder(); return; }
         h += `<div class="sw-cleanup-hint">На эти файлы не ссылается ни один наряд или референс. Удалятся только выбранные.</div>`;
         h += `<div class="sw-cleanup-tools"><span class="sw-cleanup-link" id="sw-cl-all">Выбрать все</span><span class="sw-cleanup-link" id="sw-cl-none">Снять все</span></div>`;
         h += '<div class="sw-cleanup-grid">';
@@ -2435,6 +2485,7 @@ function swRenderCleanup(body) {
         h += '</div>';
         h += `<div class="sw-cleanup-actions"><div class="sw-cleanup-btn sw-cleanup-del">Удалить выбранные (<span id="sw-cl-count">${selected.size}</span>)</div></div>`;
         body.innerHTML = h;
+        bindFolder();
 
         body.querySelector('#sw-cl-all').addEventListener('click', () => { for (const f of orphans) selected.add(f); render(); });
         body.querySelector('#sw-cl-none').addEventListener('click', () => { selected.clear(); render(); });
@@ -2446,8 +2497,10 @@ function swRenderCleanup(body) {
             if (!confirm(`Удалить ${selected.size} файлов с сервера? Это необратимо.`)) return;
             const delBtn = body.querySelector('.sw-cleanup-del');
             delBtn.style.pointerEvents = 'none'; delBtn.textContent = 'Удаление…';
-            const res = await swDeleteFiles(state.dir, [...selected]);
-            toastr.success(`Удалено: ${res.ok}${res.fail ? `, ошибок: ${res.fail}` : ''}`, 'Чистка', { timeOut: 4000 });
+            try {
+                const res = await swDeleteFiles(state.dir, [...selected]);
+                toastr.success(`Удалено: ${res.ok}${res.fail ? `, пропущено/ошибок: ${res.fail}` : ''}`, 'Чистка', { timeOut: 4000 });
+            } catch (error) { toastr.warning(error.message, 'Чистка'); }
             scan();
         });
     }
@@ -2694,7 +2747,13 @@ export async function getActiveOutfitBase64(type) {
         return swSharedCache[side].b64;
     }
     const outfit = swGetActiveSideOutfit(side);
-    return outfit?.base64 || null;
+    if (outfit?.base64) return outfit.base64;
+    if (!outfit?.imagePath) return null;
+    const key = `${outfit.id}:${outfit.imagePath}`;
+    if (swPersonalImageCache[side]?.key === key) return swPersonalImageCache[side].base64;
+    const base64 = await swLoadRefImageAsBase64(outfit.imagePath);
+    if (base64) swPersonalImageCache[side] = { key, base64 };
+    return base64;
 }
 
 export function getActiveOutfitDescription(type) {

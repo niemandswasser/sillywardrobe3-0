@@ -297,6 +297,7 @@ export function buildReferencesSettingsSectionHtml(settings = getSettings()) {
             <div id="iig_open_wardrobe_modal" class="menu_button iig-button-inline" style="width: 100%; margin-bottom: 12px;">
                 <i class="fa-solid fa-shirt"></i> ${t`Open Wardrobe`}
             </div>
+            <div id="iig_wardrobe_storage_settings"></div>
 
             <div class="iig-wardrobe-match-setting">
                 <label class="checkbox_label">

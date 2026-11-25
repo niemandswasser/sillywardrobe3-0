@@ -1,0 +1,64 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../style.css"><style>body{background:#222;color:#ddd;font:16px sans-serif;margin:0}#panel{padding:12px;box-sizing:border-box;margin:auto;max-width:600px}#result{white-space:pre-wrap;font-size:11px}</style>
+<main id="panel"><div id="storage"></div></main><pre id="result">RUNNING</pre>
+<script type="module">
+import { createWardrobeImageStorage } from '../src/wardrobeStorage.js';
+import { renderWardrobeStorageStatus } from '../src/wardrobeStorageUi.js';
+const check = (value, message) => { if (!value) throw new Error(message); };
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6xJ8AAAAASUVORK5CYII=';
+const settings = { sharedBotWardrobe: [{ id: 'one', base64: png }, { id: 'two', base64: png }], sharedUserWardrobe: [] };
+const files = new Map(), snapshots = [];
+let release, paused, failBackup = false, saves = 0;
+let wait = new Promise(resolve => { paused = resolve; });
+let uploadPause = true;
+const storage = createWardrobeImageStorage({ getSettings: () => settings, getHeaders: () => ({}),
+    save: () => { saves++; }, hash: async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join(''),
+    fetch: async (url, init) => {
+        const json = value => new Response(JSON.stringify(value));
+        if (url === '/api/settings/get-snapshots') return json(snapshots);
+        if (url === '/api/settings/make-snapshot') {
+            if (failBackup) return new Response(null, { status: 500 });
+            snapshots.push({ name: `settings-${'long-backup-name-'.repeat(8)}${snapshots.length}.json`, date: Date.now(), size: 12345 });
+            return new Response(null, { status: 204 });
+        }
+        if (url === '/api/images/upload') {
+            if (uploadPause) { paused(); await new Promise(resolve => { release = resolve; }); }
+            const body = JSON.parse(init.body), path = `/user/images/${body.ch_name}/${body.filename}.${body.format}`;
+            files.set(path, Uint8Array.from(atob(body.image), char => char.charCodeAt(0)));
+            return json({ path });
+        }
+        return files.has(url) ? new Response(files.get(url)) : new Response(null, { status: 404 });
+    },
+});
+try {
+    const panel = document.getElementById('panel'), root = document.getElementById('storage');
+    const width = Number(new URLSearchParams(location.search).get('panelWidth')) || innerWidth;
+    panel.style.width = `${Math.min(600, innerWidth, width)}px`;
+    let running;
+    const dispose = renderWardrobeStorageStatus(root, storage, () => { running = storage.migrate(); return running; });
+    check(root.querySelector('button').disabled === false, 'pending migration can be started');
+    await tick();
+    check(snapshots.length === 0 && files.size === 0 && saves === 0, 'mounting settings must not start migration');
+    check(settings.sharedBotWardrobe.every(item => item.base64 === png), 'existing images remain embedded until button click');
+    root.querySelector('button').click(); await wait;
+    check(root.querySelector('button').disabled, 'cannot duplicate an active job');
+    check(root.querySelector('.sw-storage-message').textContent.includes('Перенос'), 'progress visible');
+    uploadPause = false; release(); await running; await tick();
+    check(settings.sharedBotWardrobe.every(item => !item.base64 && item.imagePath), 'base64 replaced with verified file paths');
+    check(files.size === 1 && saves === 1, 'duplicate images use one file and one settings save');
+    check(root.querySelector('.sw-storage-backup').textContent.includes('settings-'), 'backup location shown');
+    check(root.querySelector('button').disabled, 'completed migration cannot be re-run accidentally');
+    settings.sharedBotWardrobe.push({ id: 'retry', base64: png }); failBackup = true;
+    await storage.migrate();
+    check(!root.querySelector('button').disabled, 'failure leaves retry available');
+    check(settings.sharedBotWardrobe.at(-1).base64 === png, 'failure preserves source data');
+    failBackup = false; root.querySelector('button').click(); await running;
+    check(settings.sharedBotWardrobe.at(-1).base64 === undefined, 'retry completes');
+    const bounds = panel.getBoundingClientRect(), button = root.querySelector('button').getBoundingClientRect();
+    check(bounds.width <= width + 1 && root.scrollWidth <= bounds.width, 'long backup name fits mobile panel');
+    check(button.height >= 43 && button.right <= bounds.right + 1, 'retry button remains usable on mobile');
+    dispose();
+    document.getElementById('result').textContent = 'PASS: real storage progress, confirmed backup, verified files, deduplication, one save, failed-backup preservation, retry, listener cleanup and mobile layout';
+} catch(error) { document.getElementById('result').textContent = 'FAIL: ' + error.stack; }
+</script></html>

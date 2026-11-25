@@ -81,7 +81,7 @@ settings.activeOutfits.Ethan.bot = 'b2';
 undoWardrobeDeletion(settings, journal);
 assert.equal(settings.activeOutfits.Ethan.bot, 'b2');
 
-// Load the real shared-sync collector and test reload/resurrection and an await race.
+// Load the real shared-sync collector and test reload/resurrection and manual-only migration.
 const source = await fs.readFile(new URL('../src/wardrobe.js', import.meta.url), 'utf8');
 let live = makeSettings();
 const context = vm.createContext({ structuredClone, console, setTimeout, clearTimeout,
@@ -92,31 +92,33 @@ const context = vm.createContext({ structuredClone, console, setTimeout, clearTi
 const module = new vm.SourceTextModule(source + `
 export { swCollectPendingOutfits, swMigrateToSharedUnlocked };
 export function mockCompression(fn) {
-    swCompressBase64Image = fn;
-    swSaveRefImageToFile = async () => '/mock-image.png';
+    swSaveRefImageToFile = fn;
     swPreloadSharedActive = async () => {};
 }`, { context });
 await module.link(specifier => {
     const names = [...source.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)]
         .find(match => match[2] === specifier)[1].split(',').map(name => name.trim().split(/\s+as\s+/)[0]).filter(Boolean);
     return new vm.SyntheticModule(names, function () {
-        for (const name of names) this.setExport(name, name === 'iigLog' ? () => {} : undefined);
+        for (const name of names) this.setExport(name, name === 'iigLog' ? () => {} : name === 'embeddedWardrobeImage' ? item => item?.base64 || '' : undefined);
     }, { context });
 });
 await module.evaluate();
 deleteWardrobeSelection(live, new Set([wardrobeEntryKey('shared:bot', 's1')]), { protectActive: false });
 live = JSON.parse(JSON.stringify(live));
 assert.equal(module.namespace.swCollectPendingOutfits('bot').some(item => item.id === 'b2'), false);
-// Pause import before storing its base64, then delete that source.
+// Shared sync must not migrate old base64 behind the user's back.
 live = makeSettings();
 live.sharedBotWardrobe = [];
 live.wardrobes = { Ethan: { bot: [{ ...outfit('race'), base64: 'mock' }], user: [] } };
-let resolveCompression;
-module.namespace.mockCompression(() => new Promise(resolve => { resolveCompression = resolve; }));
-const importing = module.namespace.swMigrateToSharedUnlocked('bot', { silent: true });
-assert.ok(resolveCompression);
-deleteWardrobeSelection(live, new Set([wardrobeEntryKey('character:Ethan', 'race')]), { protectActive: false });
-resolveCompression('mock-compressed');
-await importing;
-assert.equal(live.sharedBotWardrobe.length, 0, 'in-flight import must not resurrect a deleted source');
-console.log('PASS: inventory, filters, scoped IDs, protection, active pointers, undo, persistence and import race');
+let stores = 0;
+module.namespace.mockCompression(async () => { stores++; throw new Error('unexpected upload'); });
+assert.equal(await module.namespace.swMigrateToSharedUnlocked('bot', { silent: true }), 0);
+assert.equal(stores, 0, 'legacy import is deferred until explicit migration');
+assert.equal(live.wardrobes.Ethan.bot[0].base64, 'mock', 'legacy source is left intact');
+assert.equal(live.sharedBotWardrobe.length, 0, 'base64 must not be copied into settings');
+live.wardrobes.Ethan.bot.push(outfit('file-backed'));
+assert.equal(await module.namespace.swMigrateToSharedUnlocked('bot', { silent: true }), 1);
+assert.equal(stores, 0, 'file-backed imports copy paths only');
+assert.equal(live.sharedBotWardrobe[0].imagePath, '/shared.png');
+assert.equal(live.sharedBotWardrobe[0].base64, undefined);
+console.log('PASS: inventory, filters, scoped IDs, protection, active pointers, undo, persistence and no implicit image migration during shared sync');

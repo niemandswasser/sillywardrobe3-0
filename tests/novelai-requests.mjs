@@ -45,6 +45,7 @@ await rules.evaluate();
 const stubs = {
     getSettings: () => globalSettings,
     renderParameterHelp,
+    buildExtBlocksPromptRoutingHtml: () => '',
     sanitizeForHtml: value => String(value ?? ''),
     ensureConnectionProfiles: () => [],
     ensureNovelaiNegativePresets: () => [],
@@ -95,6 +96,10 @@ const provider = new providerModule.namespace.NovelAIProvider();
 const ui = await loadWithStubs(uiSource);
 const snapshot = JSON.stringify(defaults);
 const html = ui.namespace.buildApiSettingsSectionHtml(defaults);
+assert.match(html, /id="iig_show_regeneration_menu" checked/);
+const withoutRegenerationMenu = ui.namespace.buildApiSettingsSectionHtml({ ...defaults, showRegenerationMenu: false });
+assert.doesNotMatch(withoutRegenerationMenu.match(/<input[^>]+id="iig_show_regeneration_menu"[^>]*>/)?.[0] || '', /checked/);
+assert.ok(html.indexOf('iig_show_regeneration_menu') > html.indexOf('iig-api-display-options'));
 assert.equal((html.match(/data-iig-param-help=/g) || []).length, 19);
 assert.ok(html.includes('Prompt Guidance (CFG Scale)'));
 assert.equal(JSON.stringify(defaults), snapshot, 'help must not mutate settings');

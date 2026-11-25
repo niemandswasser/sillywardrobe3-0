@@ -56,6 +56,7 @@ import {
     bindVisionCollapse,
 } from './ui/extrasSection.js';
 import { bindCharacterLibraryEvents } from './characterLibraryUi.js';
+import { bindWardrobeStorageSettings } from './wardrobe.js';
 
 export { renderStyleSettings };
 
@@ -179,6 +180,7 @@ function bindSettingsEvents() {
     bindSectionToggles();
     bindConnectionProfilesEvents(settings, updateVisibility);
     bindApiSectionEvents(settings, updateVisibility);
+    bindWardrobeStorageSettings();
 
     // Gemini avatar section
     bindAvatarSectionEvents(settings, updateVisibility, {
