@@ -140,6 +140,7 @@ export class ElectronHubProvider extends OpenAIProvider {
         const settings = options.providerSettings || getSettings();
         let fullPrompt = buildFinalGenerationPrompt(prompt, style, options.matchedAdditionalRefs || [], settings, {
             includeReferencePromptBlocks: options.includeReferencePromptBlocks !== false,
+            referencePrompt: options.referencePrompt,
         });
 
         // Префикс refInstruction только когда есть референсы

@@ -289,7 +289,7 @@ export function buildFinalGenerationPrompt(
     style,
     matchedAdditionalRefs = [],
     settings = getSettings(),
-    { includeReferencePromptBlocks = true } = {},
+    { includeReferencePromptBlocks = true, referencePrompt = prompt } = {},
 ) {
     const prefixValue = String(getActivePrefix(settings)?.value || '').trim();
     const suffixValue = String(getActiveSuffix(settings)?.value || '').trim();
@@ -306,8 +306,8 @@ export function buildFinalGenerationPrompt(
             fullPrompt = `${fullPrompt}\n\n${additionalReferencesBlock}`.trim();
         }
 
-    // NPC appearance + wardrobe instructions (порт из MG).
-        const extraBlocks = buildExtraPromptBlocks(prompt);
+        // Never re-match names mentioned only in injected appearance descriptions.
+        const extraBlocks = buildExtraPromptBlocks(referencePrompt, settings);
         if (extraBlocks.length > 0) {
             fullPrompt = `${fullPrompt}\n\n${extraBlocks.join('\n\n')}`.trim();
         }

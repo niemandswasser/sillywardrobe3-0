@@ -166,6 +166,31 @@ ui.namespace.syncNovelaiModelControls({ ...defaults, novelaiModel: 'nai-diffusio
 assert.equal(nodes.get('iig_novelai_steps').value, '42');
 
 const guarded = { ...defaults, novelaiAnlasGuard: true };
+for (const [aspectRatio, width, height] of [
+    ['16:9', 1344, 768], ['9:16', 768, 1344], ['1:1', 1024, 1024],
+    ['4:3', 1088, 832], ['1920 × 1080', 1344, 768], ['21/9', 1536, 640],
+    ['4x5', 896, 1152], ['3-2', 1216, 832], ['0:1', 832, 1216],
+    ['50:1', 832, 1216], ['4:0', 832, 1216], ['auto', 832, 1216], [null, 832, 1216],
+]) {
+    await provider.generate({ prompt: 'aspect', options: { providerSettings: guarded, aspectRatio } });
+    const body = requests.at(-1);
+    const params = buildNovelaiImageRequest(body).parameters;
+    assert.deepEqual([params.width, params.height], [width, height], String(aspectRatio));
+    assert.equal(params.steps, 28);
+}
+const locked = { ...guarded, overrideAspectRatio: true };
+await provider.generate({ prompt: 'locked', options: { providerSettings: locked, aspectRatio: '16:9' } });
+assert.deepEqual([requests.at(-1).width, requests.at(-1).height], [832, 1216]);
+for (const aspectRatio of ['6:19', '1:4', '4:1', '17:13']) {
+    await provider.generate({ prompt: 'custom aspect', options: { providerSettings: custom, aspectRatio } });
+    const { width, height, steps } = requests.at(-1);
+    const [a, b] = aspectRatio.split(':').map(Number);
+    assert.equal(steps, 14);
+    assert.ok(width * height <= 1024 * 1024);
+    assert.ok(width % 64 === 0 && height % 64 === 0);
+    assert.ok(Math.abs((width / height) / (a / b) - 1) < 0.06);
+}
+console.log('PASS: NovelAI tag aspect ratios, preset fallback, profile lock and pixel budget');
 await provider.generate({ prompt: 'guard', options: { providerSettings: guarded } });
 assert.equal(requests.at(-1).steps, 28);
 await provider.generate({ prompt: 'guard', options: { providerSettings: { ...guarded, novelaiModel: 'nai-diffusion-5-full-medium' } } });

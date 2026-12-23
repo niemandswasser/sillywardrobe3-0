@@ -114,7 +114,7 @@ export const defaultSettings = Object.freeze({
     userAvatarFile: '', // Selected user avatar filename from /User Avatars/
     aspectRatio: '1:1', // "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"
     overrideAspectRatio: false,
-    imageSize: '1K', // "1K", "2K", "4K"
+    imageSize: '1K', // 1K, 2K, 4K, 8K (Nano Banana 3)
     overrideImageSize: false,
     // Naistera specific
     naisteraAspectRatio: '1:1',
@@ -516,7 +516,7 @@ export function removeConnectionProfile(profileId, settings = getSettings()) {
 export const IMAGE_MODEL_KEYWORDS = [
     'dall-e', 'midjourney', 'mj', 'journey', 'stable-diffusion', 'sdxl', 'flux',
     'imagen', 'drawing', 'paint', 'image', 'seedream', 'hidream', 'dreamshaper',
-    'ideogram', 'nano-banana', 'gpt-image', 'wanx', 'qwen',
+    'ideogram', 'nano-banana', 'nano banana', 'nano_banana', 'nanobanana', 'gpt-image', 'wanx', 'qwen',
 ];
 
 export const VIDEO_MODEL_KEYWORDS = [
@@ -529,8 +529,15 @@ export const VIDEO_MODEL_KEYWORDS = [
 
 // Public-catalog fallback for places that cannot load models asynchronously.
 // The main API settings UI loads the live catalog from Naistera's /api/models.
+export const NANO_BANANA_3_IDS = Object.freeze({
+    gemini: 'gemini-nano-banana-3',
+    openrouter: 'google/gemini-nano-banana-3',
+    naistera: 'nano-banana-3',
+});
+
 export const NAISTERA_MODELS = Object.freeze([
     'nano-banana-2',
+    NANO_BANANA_3_IDS.naistera,
     'nano-banana-2-lite',
     'novelai-v4.5',
     'novelai-v5',
@@ -721,6 +728,7 @@ export function normalizeNaisteraModel(model) {
     if (raw === 'nano-banana' || raw === 'nano banana') return 'nano-banana-2';
     if (raw === 'nano-banana-pro' || raw === 'nano banana pro') return 'nano-banana-2';
     if (raw === 'nano banana 2') return 'nano-banana-2';
+    if (raw === 'nano banana 3' || raw === NANO_BANANA_3_IDS.gemini) return NANO_BANANA_3_IDS.naistera;
     if (raw === 'nano banana 2 lite') return 'nano-banana-2-lite';
     if (raw === 'novel ai' || raw === 'novelai') return 'novelai-v5';
     return raw;

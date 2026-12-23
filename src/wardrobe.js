@@ -6,7 +6,7 @@
  * pagination, sorting, NPC manager, quick settings, maintenance tools.
  */
 
-import { getSettings, iigLog, MODULE_NAME, NAISTERA_MODELS, NOVELAI_MODELS } from './settings.js';
+import { getSettings, iigLog, MODULE_NAME, NAISTERA_MODELS, NOVELAI_MODELS, NANO_BANANA_3_IDS } from './settings.js';
 import {
     getAllProviders,
     resolveActiveProvider,
@@ -16,6 +16,8 @@ import {
     getCharacterAvatarBase64,
     getUserAvatarBase64,
     loadPersonasModule,
+    getCurrentUserReferenceKeySync,
+    referenceImageMimeType,
 } from './references.js';
 import {
     imageUrlToDataUrl,
@@ -150,6 +152,7 @@ function swConnectionProfiles() {
 
 function swKnownProviderModels(apiType) {
     if (apiType === 'naistera') return [...NAISTERA_MODELS];
+    if (apiType === 'gemini' || apiType === 'openrouter') return [NANO_BANANA_3_IDS[apiType]];
     if (apiType === 'novelai') return NOVELAI_MODELS.map(item => item.value).filter(value => value !== '__custom__');
     return [];
 }
@@ -477,7 +480,6 @@ export function bindWardrobeStorageSettings() {
     const root = document.getElementById('iig_wardrobe_storage_settings');
     if (root) swStorageSettingsDispose = renderWardrobeStorageStatus(root, swImageStorage(), () => swMigrateWardrobeImages());
 }
-let swPersonasModule = null;
 function swSave() { SillyTavern.getContext().saveSettingsDebounced(); }
 function swCharName() {
     const ctx = SillyTavern.getContext();
@@ -485,15 +487,9 @@ function swCharName() {
 }
 
 function swPersonaAvatarId() {
-    const fromModule = String(swPersonasModule?.user_avatar || '').trim();
-    if (fromModule) return fromModule;
+    const key = getCurrentUserReferenceKeySync();
+    if (key.startsWith('avatar:')) return key.slice('avatar:'.length);
     const ctx = SillyTavern.getContext();
-    const fromChat = String(ctx.chatMetadata?.persona || '').trim();
-    if (fromChat) return fromChat;
-    const matches = Object.entries(ctx.powerUserSettings?.personas || {})
-        .filter(([, name]) => String(name || '') === String(ctx.name1 || ''))
-        .map(([avatar]) => avatar);
-    if (matches.length === 1) return String(matches[0]);
     return `name:${String(ctx.name1 || 'default').trim() || 'default'}`;
 }
 
@@ -522,10 +518,8 @@ function swEnsurePersonaWardrobe() {
                 known.add(outfit.id);
             }
         }
-        const legacyActive = s.activeOutfits?.[cn]?.user || null;
-        if (!s.personaActiveOutfits[key] && legacyActive && known.has(legacyActive)) {
-            s.personaActiveOutfits[key] = legacyActive;
-        }
+        // The old chat-level selection has no persona owner. Keep its items available,
+        // but do not dress the first persona that happens to open the chat.
         s.personaMigrationByCharacter[cn] = key;
         swSave();
     }
@@ -541,7 +535,13 @@ function swGetPersonalActiveId(side) {
         const { s, key } = swEnsurePersonaWardrobe();
         return s.personaActiveOutfits[key] || null;
     }
-    return swGetActive().bot || null;
+    const active = swGetActive();
+    const card = swCardKey();
+    if (card && active.botByCard) return active.botByCard[card] || null;
+    // A name-only legacy selection cannot be attributed to one of several cards.
+    const cn = swCharName();
+    if (active.bot && swHasNamesakes(cn)) return null;
+    return active.bot || null;
 }
 function swSetPersonalActiveId(side, id) {
     if (side === 'user') {
@@ -550,7 +550,25 @@ function swSetPersonalActiveId(side, id) {
         swSave();
         return true;
     }
-    return swSetActive('bot', id);
+    const card = swCardKey();
+    if (!card || !swCharName()) return swSetActive('bot', id);
+    const active = swGetActive();
+    active.botByCard ||= {};
+    active.botByCard[card] = id || null;
+    active.bot = null;
+    swSave();
+    return true;
+}
+
+function swHasNamesakes(name) {
+    const ctx = SillyTavern.getContext();
+    return ctx.characters?.some((c, i) => i !== Number(ctx.characterId) && c?.name === name);
+}
+
+function swCardKey() {
+    const ctx = SillyTavern.getContext();
+    const avatar = ctx.characters?.[ctx.characterId]?.avatar;
+    return avatar ? 'avatar:' + avatar : '';
 }
 
 function swGetWardrobe(cn) { const s = swGetSettings(); if (!s.wardrobes[cn]) s.wardrobes[cn] = { bot: [], user: [] }; return s.wardrobes[cn]; }
@@ -585,6 +603,11 @@ function swCurrentChatId() {
         return (typeof ctx.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : null) || null;
     } catch (e) { return null; }
 }
+function swSharedBotKey() {
+    const card = swCardKey();
+    const chat = swCurrentChatId();
+    return card && chat ? JSON.stringify([card, chat]) : (card || chat);
+}
 function swGetSharedActiveId(side) {
     const cfg = swSharedCfg(side);
     if (side === 'user') {
@@ -597,31 +620,25 @@ function swGetSharedActiveId(side) {
             swSave();
             return null;
         }
-        const legacyChatId = swCurrentChatId();
-        let legacyId = null;
-        if (legacyChatId && Object.hasOwn(cfg.byChat(), legacyChatId)) {
-            legacyId = cfg.byChat()[legacyChatId] || null;
-        } else {
-            legacyId = cfg.global();
-        }
-        if (legacyId && !cfg.list().some(item => item?.id === legacyId)) legacyId = null;
-        s.sharedUserActiveByPersona[key] = legacyId;
-        swSave();
-        return legacyId;
+        // A shared catalogue is not a shared selection. Never inherit another
+        // persona's last outfit just because both opened the same chat.
+        return null;
     }
-    const cid = swCurrentChatId();
+    const cid = swSharedBotKey();
     if (cid) {
         const map = cfg.byChat();
-        const savedId = Object.hasOwn(map, cid) ? (map[cid] || null) : null;
+        // A legacy chat key is safe only in a single-character chat with an
+        // unambiguous owner. New selections always use the card as well.
+        const chat = swCurrentChatId();
+        const ctx = SillyTavern.getContext();
+        const legacy = !Object.hasOwn(map, cid) && chat && Object.hasOwn(map, chat)
+            && !ctx.groupId && swCharName() && !swHasNamesakes(swCharName());
+        const savedId = legacy ? map[chat] : (Object.hasOwn(map, cid) ? map[cid] : null);
         if (!savedId || cfg.list().some(item => item?.id === savedId)) return savedId;
         map[cid] = null;
         swSave();
         return null;
     }
-    const globalId = cfg.global();
-    if (!globalId || cfg.list().some(item => item?.id === globalId)) return globalId;
-    cfg.setGlobal(null);
-    swSave();
     return null;
 }
 function swSetSharedActiveId(side, id) {
@@ -633,9 +650,8 @@ function swSetSharedActiveId(side, id) {
         swSave();
         return;
     }
-    const cid = swCurrentChatId();
-    if (cid) { const m = cfg.byChat(); if (id == null) delete m[cid]; else m[cid] = id; }
-    else cfg.setGlobal(id);
+    const cid = swSharedBotKey();
+    if (cid) cfg.byChat()[cid] = id || null;
     swSave();
 }
 
@@ -689,7 +705,8 @@ function swCurrentView() {
             const list = swGetPersonalList(swTab);
             const index = list.findIndex(o => o.id === id);
             if (index >= 0) list.splice(index, 1);
-            if (swGetPersonalActiveId(swTab) === id) swSetPersonalActiveId(swTab, null);
+            if (swTab === 'bot') swClearCardSelections(swGetActive(), new Set([id]));
+            else if (swGetPersonalActiveId(swTab) === id) swSetPersonalActiveId(swTab, null);
             swSave();
         },
     };
@@ -719,16 +736,19 @@ async function swPreloadSharedActive(side) {
         const cfg = swSharedCfg(side);
         const c = swSharedCache[side];
         const id = cfg.use() ? swGetSharedActiveId(side) : null;
-        if (!id) { c.b64 = null; c.id = null; return; }
-        if (c.id === id && c.b64) return;
+        if (!id) { c.b64 = null; c.id = null; return null; }
         const o = cfg.list().find(x => x.id === id);
-        if (!o) { c.b64 = null; c.id = null; return; }
+        if (!o) { c.b64 = null; c.id = null; return null; }
+        if (c.id === id && c.path === o.imagePath && c.b64 && !o.base64) return c.b64;
+        const path = o.imagePath;
         let b64 = o.base64 || null;
-        if (!b64 && o.imagePath) b64 = await swLoadRefImageAsBase64(o.imagePath);
-        c.b64 = b64; c.id = b64 ? id : null;
+        if (!b64 && path) b64 = await swLoadRefImageAsBase64(path);
+        if (o !== swGetActiveSideOutfit(side) || path !== o.imagePath) return null;
+        c.b64 = b64; c.id = b64 ? id : null; c.path = path;
+        return b64;
     } catch (e) {
         iigLog('WARN', `preload shared active (${side}) failed:`, e.message);
-        const c = swSharedCache[side]; c.b64 = null; c.id = null;
+        return null;
     }
 }
 function swPreloadAllShared() { swPreloadSharedActive('bot'); swPreloadSharedActive('user'); }
@@ -1170,7 +1190,7 @@ async function swGenerateWardrobeImage(side, extraReferences, prompt) {
     const rawReferences = [personB64, ...extraReferences.filter(Boolean)];
     const dataUrlProviders = new Set(['openrouter', 'void', 'naistera']);
     const references = dataUrlProviders.has(provider.id)
-        ? rawReferences.map((value) => value.startsWith('data:') ? value : `data:image/png;base64,${value}`)
+        ? rawReferences.map((value) => value.startsWith('data:') ? value : `data:${referenceImageMimeType(value)};base64,${value}`)
         : rawReferences.map((value) => value.startsWith('data:') ? value.slice(value.indexOf(',') + 1) : value);
 
     const generated = await provider.generate({
@@ -2042,6 +2062,14 @@ async function swDeleteFiles(dir, filenames) {
     } finally { swFileDeletionInProgress = false; }
 }
 
+function swClearCardSelections(active, ids) {
+    if (!active) return;
+    if (ids.has(active.bot)) active.bot = null;
+    for (const [card, id] of Object.entries(active.botByCard || {})) {
+        if (ids.has(id)) active.botByCard[card] = null;
+    }
+}
+
 function swMaintenanceOwners() {
     const ctx = SillyTavern.getContext();
     const settings = swGetSettings();
@@ -2087,7 +2115,7 @@ function swMaintenanceOwners() {
                 return settings.wardrobes[name].bot;
             },
             clearActive(ids) {
-                if (settings.activeOutfits?.[name] && ids.has(settings.activeOutfits[name].bot)) settings.activeOutfits[name].bot = null;
+                swClearCardSelections(settings.activeOutfits?.[name], ids);
             },
         });
     }
@@ -2743,15 +2771,16 @@ export function swBuildDescription(type) {
 export async function getActiveOutfitBase64(type) {
     const side = type === 'bot' ? 'bot' : 'user';
     if (swSharedCfg(side).use()) {
-        await swPreloadSharedActive(side);
-        return swSharedCache[side].b64;
+        return swPreloadSharedActive(side);
     }
     const outfit = swGetActiveSideOutfit(side);
     if (outfit?.base64) return outfit.base64;
     if (!outfit?.imagePath) return null;
     const key = `${outfit.id}:${outfit.imagePath}`;
     if (swPersonalImageCache[side]?.key === key) return swPersonalImageCache[side].base64;
-    const base64 = await swLoadRefImageAsBase64(outfit.imagePath);
+    const path = outfit.imagePath;
+    const base64 = await swLoadRefImageAsBase64(path);
+    if (outfit !== swGetActiveSideOutfit(side) || path !== outfit.imagePath) return null;
     if (base64) swPersonalImageCache[side] = { key, base64 };
     return base64;
 }
@@ -2781,8 +2810,7 @@ export function initWardrobe() {
     swGetSettings();
     const ctx = SillyTavern.getContext();
 
-    loadPersonasModule().then((module) => {
-        swPersonasModule = module;
+    loadPersonasModule().then(() => {
         swEnsurePersonaWardrobe();
         swPreloadSharedActive('user');
         swUpdatePromptInjection();

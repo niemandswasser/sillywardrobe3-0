@@ -32,6 +32,7 @@ export function storageMock(storage, load) { swStorageInstance = storage; swLoad
 `, { context });
 const values = { MODULE_NAME: 'inline_image_gen', collectWardrobeImageEntries, WARDROBE_IMAGE_FOLDER,
     embeddedWardrobeImage: item => item?.base64 || '', iigLog() {}, loadPersonasModule: async () => null,
+    getCurrentUserReferenceKeySync: () => 'avatar:z.png',
     renderWardrobeStorageStatus: (root, storage, migrate) => {
         assert.equal(root, settingsRoot); buttonAction = migrate; return () => { disposed++; };
     } };

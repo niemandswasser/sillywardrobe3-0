@@ -304,7 +304,7 @@ export function buildReferencesSettingsSectionHtml(settings = getSettings()) {
                     <input type="checkbox" id="iig_optional_wardrobe_sending" ${settings.optionalWardrobeSending === true ? 'checked' : ''}>
                     <span>${t`Send outfits only on alias match`}</span>
                 </label>
-                <p class="hint">${t`Uses the avatar match keys of the outfit owner. Character and persona outfit references and image-prompt descriptions are sent only when one of their aliases appears in the image prompt.`}</p>
+                <p class="hint">${t`Require the owner's avatar keys for the outfit image and description, even when avatars are sent unconditionally. Optional avatar sending already applies this rule.`}</p>
             </div>
 
             <div class="iig-wardrobe-inject-row">

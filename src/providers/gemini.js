@@ -24,6 +24,7 @@ import {
     collectPreviousContextReferences,
     makeReferenceObject,
     getReferenceImage,
+    referenceImageMimeType,
     getReferenceDescription,
     getReferenceSource,
     collectCharacterLibraryReferences,
@@ -122,7 +123,7 @@ export class GeminiProvider extends Provider {
 
         const avatarGroups = [];
         if (settings.sendCharAvatar && await shouldSendCharacterLibraryReference('char', prompt, settings)) {
-            const override = await getWardrobeAvatarOverrideBase64('bot', settings);
+            const override = await getWardrobeAvatarOverrideBase64('bot', settings, prompt);
             const libraryRefs = override
                 ? [makeReferenceObject(override, '', 'char')]
                 : await collectCharacterLibraryReferences('char', 'base64', settings);
@@ -132,7 +133,7 @@ export class GeminiProvider extends Provider {
             }));
         }
         if (settings.sendUserAvatar && await shouldSendCharacterLibraryReference('user', prompt, settings)) {
-            const override = await getWardrobeAvatarOverrideBase64('user', settings);
+            const override = await getWardrobeAvatarOverrideBase64('user', settings, prompt);
             const libraryRefs = override
                 ? [makeReferenceObject(override, '', 'user')]
                 : await collectCharacterLibraryReferences('user', 'base64', settings);
@@ -191,10 +192,13 @@ export class GeminiProvider extends Provider {
         // голое имя уходит на другой бэкенд, который игнорирует
         // inlineData-референсы. Сегменты кодируем по отдельности, чтобы
         // сохранить `/` в пути.
-        const isGoogleNativeEndpoint = String(getEffectiveEndpoint(settings) || '').toLowerCase().includes('googleapis.com');
-        const bareModel = isGoogleNativeEndpoint && model.includes('/')
+        const endpoint = String(getEffectiveEndpoint(settings) || '');
+        const isGoogleNativeEndpoint = /^https:\/\/(?:[a-z0-9-]+\.)*googleapis\.com(?:\/|$)/i.test(endpoint);
+        const isAiStudio = /^https:\/\/generativelanguage\.googleapis\.com(?:\/|$)/i.test(endpoint);
+        let bareModel = isGoogleNativeEndpoint && model.includes('/')
             ? model.slice(model.indexOf('/') + 1)
             : model;
+        if (isGoogleNativeEndpoint && /^nano[-_ ]?banana[-_ ]?3$/i.test(bareModel)) bareModel = 'gemini-nano-banana-3';
         const pathModel = bareModel.split('/').map(encodeURIComponent).join('/');
         // RouteMyAI (rout.my) требует /compatible перед /v1beta для Gemini-формата.
         const geminiPathPrefix = isRoutMyEndpoint(settings) ? '/compatible' : '';
@@ -237,7 +241,7 @@ export class GeminiProvider extends Provider {
             iigLog('INFO', `Gemini ref[${refIdx}]: ${describeBase64Image(imgB64)} source=${getReferenceSource(ref) || 'n/a'}`);
             parts.push({
                 inlineData: {
-                    mimeType: 'image/png',
+                    mimeType: referenceImageMimeType(imgB64),
                     data: imgB64,
                 },
             });
@@ -249,6 +253,7 @@ export class GeminiProvider extends Provider {
 
         let fullPrompt = buildFinalGenerationPrompt(prompt, style, options.matchedAdditionalRefs || [], settings, {
             includeReferencePromptBlocks: options.includeReferencePromptBlocks !== false,
+            referencePrompt: options.referencePrompt,
         });
 
         if (references.length > 0) {
@@ -293,7 +298,9 @@ export class GeminiProvider extends Provider {
             response = await fetchWithTimeout(url, {
                 method: 'POST',
                 headers: {
-                    'Authorization': `Bearer ${settings.apiKey}`,
+                    ...(isAiStudio && !settings.apiKey.startsWith('ya29.')
+                        ? { 'x-goog-api-key': settings.apiKey }
+                        : { 'Authorization': `Bearer ${settings.apiKey}` }),
                     'Content-Type': 'application/json',
                 },
                 body: bodyJson,
@@ -328,6 +335,7 @@ export class GeminiProvider extends Provider {
         const responseParts = candidates[0].content?.parts || [];
 
         for (const part of responseParts) {
+            if (part.thought === true) continue;
             // Check both camelCase and snake_case variants
             if (part.inlineData) {
                 return `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;

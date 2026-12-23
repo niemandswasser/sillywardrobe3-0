@@ -35,6 +35,19 @@ export function splitMatchKeywords(value) {
     return result;
 }
 
+export function appendMatchName(aliases, name) {
+    const known = new Set(splitMatchKeywords(aliases));
+    const missing = [];
+    for (const part of String(name || '').split(/[,;\r\n]/)) {
+        const keys = splitMatchKeywords(part);
+        if (keys.every(key => known.has(key))) continue;
+        keys.forEach(key => known.add(key));
+        missing.push(part.trim());
+    }
+    if (!missing.length) return aliases;
+    return [String(aliases || '').replace(/[,;\s]+$/, ''), ...missing].filter(Boolean).join(', ');
+}
+
 export function textContainsMatchKeyword(text, keyword) {
     const normalizedText = normalizeMatchText(text);
     const normalizedKeyword = normalizeMatchText(keyword);

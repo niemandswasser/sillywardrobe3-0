@@ -124,7 +124,7 @@ export class NaisteraProvider extends Provider {
         const settings = providerOptions.providerSettings || getSettings();
         const normalizedModel = normalizeNaisteraModel(providerOptions.model || settings.naisteraModel);
         if (!this.modelCatalog.has(normalizedModel)) {
-            await this.fetchModels().catch((error) => {
+            await this.fetchModels(settings).catch((error) => {
                 iigLog('WARN', `Naistera model metadata unavailable: ${error?.message || error}`);
             });
         }
@@ -178,6 +178,7 @@ export class NaisteraProvider extends Provider {
         const videoEveryN = normalizeNaisteraVideoFrequency(options.videoEveryN ?? settings.naisteraVideoEveryN);
         let fullPrompt = buildFinalGenerationPrompt(prompt, style, options.matchedAdditionalRefs || [], settings, {
             includeReferencePromptBlocks: options.includeReferencePromptBlocks !== false,
+            referencePrompt: options.referencePrompt,
         });
 
         if (references.length > 0) {

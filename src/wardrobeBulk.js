@@ -23,7 +23,7 @@ export function collectWardrobeCleanupOwners(settings, metadata = {}) {
     for (const [name, wardrobe] of Object.entries(settings.wardrobes || {})) {
         if (!wardrobe) continue;
         add(`character:${name}`, 'character', 'bot', `Бот — ${name}`, ['wardrobes', name, 'bot'],
-            [['activeOutfits', name, 'bot']]);
+            [['activeOutfits', name, 'bot'], ['activeOutfits', name, 'botByCard']]);
         add(`legacy:${name}`, 'legacy', 'user', `Старый гардероб юзера — ${name}`, ['wardrobes', name, 'user'],
             [['activeOutfits', name, 'user']]);
     }

@@ -10,6 +10,7 @@
 
 import {
     getSettings,
+    iigLog,
     saveSettings,
     getActiveLorebookReferences,
     ensureLorebooks,
@@ -76,6 +77,7 @@ function normalizeCharacterLibraryEntry(raw) {
     return {
         displayName: String(raw?.displayName || '').trim(),
         triggerKeywords: String(raw?.triggerKeywords || '').trim(),
+        triggerKeywordsEdited: raw?.triggerKeywordsEdited === true,
         custom: raw?.custom === true,
         tags: [...new Set(tags.map((tag) => String(tag || '').trim()).filter(Boolean))],
         primary: {
@@ -152,6 +154,13 @@ export function getReferenceImage(ref) {
     return String(ref || '').trim();
 }
 
+export function referenceImageMimeType(base64) {
+    if (base64.startsWith('/9j/')) return 'image/jpeg';
+    if (base64.startsWith('UklGR')) return 'image/webp';
+    if (base64.startsWith('R0lGO')) return 'image/gif';
+    return 'image/png';
+}
+
 export function getReferenceDescription(ref) {
     if (ref && typeof ref === 'object' && !Array.isArray(ref)) {
         return normalizeReferenceDescription(ref.description);
@@ -187,7 +196,7 @@ export async function getCurrentUserReferenceKey(settings = getSettings()) {
     } catch (_error) {
         // No active persona is available.
     }
-    return 'no-user-avatar';
+    return getCurrentUserReferenceKeySync();
 }
 
 export function getEffectiveCurrentCharacterReferenceKey(settings = getSettings()) {
@@ -390,14 +399,32 @@ export function getCharacterLibraryDescription(kind, key, settings = getSettings
     ].map(normalizeReferenceDescription).filter(Boolean).join(' ');
 }
 
+// Resolve defaults on demand: unedited keys follow the owner across renames,
+// without writing a library entry for every card or restoring a cleared field.
+export function getAvatarMatchKeys(kind, key, entry) {
+    if (entry?.triggerKeywords || entry?.triggerKeywordsEdited || entry?.custom || key.startsWith('custom:')) {
+        return entry?.triggerKeywords || '';
+    }
+    const ctx = SillyTavern.getContext();
+    if (kind === 'user') {
+        if (!key.startsWith('avatar:')) return '';
+        const name = ctx.powerUserSettings?.personas?.[key.slice('avatar:'.length)];
+        return String(name || (key === getCurrentUserReferenceKeySync() && ctx.name1) || entry?.displayName || '').trim();
+    }
+    const character = key === getCurrentCharacterReferenceKey()
+        ? ctx.characters?.[ctx.characterId]
+        : ctx.characters?.find((card, i) => card && getCharacterReferenceKeyForCharacter(card, i) === key);
+    return String(character?.name || entry?.displayName || '').trim();
+}
+
 export function characterLibraryEntryMatchesPrompt(kind, key, prompt, settings = getSettings()) {
+    if (key === 'no-character' || key === 'no-user-avatar') return false;
     const entry = getCharacterLibraryEntry(kind, key, settings, { create: false });
-    if (!entry) return false;
-    const keywords = splitMatchKeywords(entry.triggerKeywords);
+    const keywords = splitMatchKeywords(getAvatarMatchKeys(kind, key, entry));
     return keywords.length > 0 && Boolean(findFirstMatchKeyword(prompt, keywords));
 }
 
-export function getCurrentUserReferenceKeySync(settings = getSettings()) {
+export function getCurrentUserReferenceKeySync() {
     try {
         const fromModule = String(personasModuleCache?.user_avatar || '').trim();
         if (fromModule) return getUserReferenceKeyForAvatar(fromModule);
@@ -417,7 +444,7 @@ export function getCurrentUserReferenceKeySync(settings = getSettings()) {
 
 export function activeCharacterLibraryEntryMatchesPrompt(kind, prompt, settings = getSettings()) {
     const key = kind === 'user'
-        ? (getActiveCustomCharacterLibraryProfileKey('user', settings) || getCurrentUserReferenceKeySync(settings))
+        ? (getActiveCustomCharacterLibraryProfileKey('user', settings) || getCurrentUserReferenceKeySync())
         : getEffectiveCurrentCharacterReferenceKey(settings);
     return characterLibraryEntryMatchesPrompt(kind, key, prompt, settings);
 }
@@ -678,14 +705,12 @@ export function buildUserAvatarDropdownControl(prefix, selectedAvatar) {
 
 // ----- User avatar URL resolver (persona + selected file) -----
 
-export async function getSelectedUserAvatarUrl() {
+export async function getSelectedUserAvatarUrl(key = '') {
+    const resolvedKey = key || await getCurrentUserReferenceKey();
+    if (!resolvedKey.startsWith('avatar:')) return null;
+    const activeAvatarId = resolvedKey.slice('avatar:'.length);
     try {
         const personasModule = await loadPersonasModule();
-        const activeAvatarId = String(personasModule?.user_avatar || '').trim();
-        if (!activeAvatarId) {
-            console.log('[IIG] No active user persona avatar selected');
-            return null;
-        }
         if (typeof personasModule?.getUserAvatar === 'function') {
             const resolved = String(personasModule.getUserAvatar(activeAvatarId) || '').trim();
             if (resolved) {
@@ -694,14 +719,10 @@ export async function getSelectedUserAvatarUrl() {
                 return `/${normalized}`;
             }
         }
-
-        const fallback = `/User Avatars/${encodeURIComponent(activeAvatarId)}`;
-        console.log('[IIG] Falling back to active user persona avatar path:', fallback);
-        return fallback;
     } catch (error) {
-        console.error('[IIG] Failed to resolve active user persona avatar:', error);
-        return null;
+        iigLog('WARN', 'Using the matched persona avatar path:', error?.message);
     }
+    return userAvatarUrl(activeAvatarId);
 }
 
 async function getCurrentCharacterAvatarUrl() {
@@ -725,7 +746,7 @@ export async function collectCharacterLibraryReferences(kind, format, settings =
     const key = isUser ? await getEffectiveCurrentUserReferenceKey(settings) : getEffectiveCurrentCharacterReferenceKey(settings);
     const entry = getCharacterLibraryEntry(kind, key, settings, { create: false });
     const convert = format === 'dataUrl' ? imageUrlToDataUrl : imageUrlToBase64;
-    const baseAvatarUrl = entry?.custom ? '' : (isUser ? await getSelectedUserAvatarUrl() : await getCurrentCharacterAvatarUrl());
+    const baseAvatarUrl = entry?.custom ? '' : (isUser ? await getSelectedUserAvatarUrl(key) : await getCurrentCharacterAvatarUrl());
     const source = isUser ? 'user' : 'char';
     const results = [];
     const sharedDescription = getCharacterLibraryDescription(kind, key, settings);

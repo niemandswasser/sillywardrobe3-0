@@ -152,6 +152,7 @@ export class OpenRouterProvider extends Provider {
 
         let fullPrompt = buildFinalGenerationPrompt(prompt, style, options.matchedAdditionalRefs || [], settings, {
             includeReferencePromptBlocks: options.includeReferencePromptBlocks !== false,
+            referencePrompt: options.referencePrompt,
         });
 
         if (references.length > 0) {

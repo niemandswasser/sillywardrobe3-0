@@ -29,6 +29,56 @@ import { resolveNovelaiModel, getNovelaiModelCapabilities, clampNovelaiNumber } 
 const NOVELAI_ANLAS_GUARD_MAX_PIXELS = 1024 * 1024;
 const NOVELAI_ANLAS_GUARD_MAX_STEPS = 28;
 
+// Match the aspect ratio requested by the image tag, without increasing the
+// normal-size pixel budget. NovelAI dimensions must be multiples of 64.
+const NOVELAI_ASPECT_SIZES = Object.freeze({
+    '1:1': [1024, 1024],
+    '2:3': [832, 1216],
+    '3:2': [1216, 832],
+    '3:4': [832, 1088],
+    '4:3': [1088, 832],
+    '4:5': [896, 1152],
+    '5:4': [1152, 896],
+    '9:16': [768, 1344],
+    '16:9': [1344, 768],
+    '3:7': [640, 1536],
+    '7:3': [1536, 640],
+});
+
+function resolveNovelaiAspectSize(value) {
+    if (typeof value !== 'string') return null;
+    const match = value.trim().match(/^(\d{1,5})\s*[:/x×\-]\s*(\d{1,5})$/i);
+    if (!match) return null;
+    const a = Number(match[1]);
+    const b = Number(match[2]);
+    if (!a || !b) return null;
+    const ratio = a / b;
+    // Reject extreme or malformed requests rather than sending invalid sizes.
+    if (ratio < 1 / 4 || ratio > 4) return null;
+
+    let x = a, y = b;
+    while (y) [x, y] = [y, x % y];
+    const preset = NOVELAI_ASPECT_SIZES[`${a / x}:${b / x}`];
+    if (preset) return { width: preset[0], height: preset[1] };
+
+    // Find a near-normal canvas locally for other ratios (e.g. 6:19).
+    let best = null;
+    let bestScore = Infinity;
+    for (let width = 512; width <= 2048; width += 64) {
+        for (let height = 512; height <= 2048; height += 64) {
+            const pixels = width * height;
+            if (pixels > NOVELAI_ANLAS_GUARD_MAX_PIXELS || pixels < 768 * 1024) continue;
+            const error = Math.abs(Math.log((width / height) / ratio));
+            const score = error + 0.25 * (1 - pixels / NOVELAI_ANLAS_GUARD_MAX_PIXELS);
+            if (score < bestScore) {
+                bestScore = score;
+                best = { width, height };
+            }
+        }
+    }
+    return best;
+}
+
 function clampReferenceValue(value, fallback) {
     const number = Number(value);
     return Number.isFinite(number) ? Math.min(1, Math.max(-1, number)) : fallback;
@@ -147,7 +197,10 @@ export class NovelAIProvider extends Provider {
             style,
             referencesEnabled ? (options.matchedAdditionalRefs || []) : [],
             settings,
-            { includeReferencePromptBlocks: referencesEnabled && options.includeReferencePromptBlocks !== false },
+            {
+                includeReferencePromptBlocks: referencesEnabled && options.includeReferencePromptBlocks !== false,
+                referencePrompt: options.referencePrompt,
+            },
         );
         fullPrompt = applyNovelaiPresets(fullPrompt, settings);
         if (effectiveReferences.length > 0) {
@@ -157,7 +210,7 @@ export class NovelAIProvider extends Provider {
             if (instruction) fullPrompt = `${instruction}\n\n${fullPrompt}`;
         }
 
-        const { steps, width, height, sm, smDyn } = this._getParams(settings);
+        const { steps, width, height, sm, smDyn } = this._getParams(settings, options.aspectRatio);
         const model = resolveNovelaiModel(settings);
         const caps = getNovelaiModelCapabilities(model);
         const sampler = caps.fixedSampler || settings.novelaiSampler || 'k_euler_ancestral';
@@ -225,11 +278,19 @@ export class NovelAIProvider extends Provider {
         return NOVELAI_MODELS.map(m => m.value);
     }
 
-    _getParams(settings) {
+    resolveSize(settings, aspectRatio) {
+        const requestedSize = settings.overrideAspectRatio ? null : resolveNovelaiAspectSize(aspectRatio);
+        return requestedSize ? { ...requestedSize, aspectRatio } : resolveNovelaiSize(settings.novelaiSize);
+    }
+
+    _getParams(settings, aspectRatio) {
         const model = resolveNovelaiModel(settings);
         const caps = getNovelaiModelCapabilities(model);
         let steps = caps.fixedSteps || Math.round(clampNovelaiNumber(settings.novelaiSteps, 28, 1, 50));
-        const sizeEntry = resolveNovelaiSize(settings.novelaiSize);
+        const sizeEntry = this.resolveSize(settings, aspectRatio);
+        if (sizeEntry.aspectRatio) {
+            iigLog('INFO', `NovelAI aspect ratio: ${aspectRatio} -> ${sizeEntry.width}x${sizeEntry.height}`);
+        }
         let width = sizeEntry.width;
         let height = sizeEntry.height;
         let sm = settings.novelaiSm || false;

@@ -7,6 +7,8 @@ import { getSettings, MAX_GENERATION_REFERENCE_IMAGES } from '../settings.js';
 
 // ----- Gemini -----
 
+const NANO_BANANA_3 = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?3(?![a-z0-9.])/i;
+
 export function isGeminiModel(modelId) {
     let mid = String(modelId || '').toLowerCase();
     // Убираем провайдер-префикс (google/ и т.п.).
@@ -14,6 +16,7 @@ export function isGeminiModel(modelId) {
     if (slashIdx !== -1) mid = mid.slice(slashIdx + 1);
     // Принимаем как прокси-алиасы (nano-banana*), так и официальные id Google.
     return mid.includes('nano-banana')
+        || NANO_BANANA_3.test(mid)
         || mid.startsWith('gemini-2.5-flash-image')
         || mid.startsWith('gemini-3-pro-image')
         || mid.startsWith('gemini-3.1-flash-image');
@@ -23,6 +26,7 @@ export function isGeminiModel(modelId) {
  * Классификация модели Gemini Image.
  *
  * Возвращает одну из:
+ *   - `'gemini-nano-banana-3'`
  *   - `'gemini-3.1-flash-image'` (Nano Banana 2 Preview)
  *   - `'gemini-3-pro-image'`     (Nano Banana Pro Preview)
  *   - `'gemini-2.5-flash-image'` (Nano Banana — stable)
@@ -44,6 +48,7 @@ export function classifyGeminiModel(modelId) {
     if (id.startsWith('gemini-2.5-flash-image')) return 'gemini-2.5-flash-image';
 
     // Прокси-алиасы. Проверяем по убыванию специфичности.
+    if (NANO_BANANA_3.test(id)) return 'gemini-nano-banana-3';
     if (id.includes('nano-banana-2') || id.includes('nano banana 2')) return 'gemini-3.1-flash-image';
     if (id.includes('nano-banana-pro') || id.includes('nano banana pro')) return 'gemini-3-pro-image';
     if (id.includes('nano-banana')) return 'gemini-2.5-flash-image';
@@ -60,11 +65,17 @@ export function classifyGeminiModel(modelId) {
  *   2.5 Flash Google игнорирует/не поддерживает параметр → `null`.
  * - `aspectRatios` — whitelist значений `imageConfig.aspectRatio`.
  */
+const WIDE_ASPECTS = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:4', '4:1', '1:8', '8:1'];
 const GEMINI_CAPS = Object.freeze({
+    'gemini-nano-banana-3': {
+        maxReferences: 14,
+        imageSizes: ['1K', '2K', '4K', '8K'],
+        aspectRatios: WIDE_ASPECTS,
+    },
     'gemini-3.1-flash-image': {
         maxReferences: 14,
         imageSizes: ['512', '1K', '2K', '4K'],
-        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:4', '4:1', '1:8', '8:1'],
+        aspectRatios: WIDE_ASPECTS,
     },
     'gemini-3-pro-image': {
         maxReferences: 11,
@@ -93,6 +104,7 @@ export function getGeminiCapabilities(modelId) {
  * Классификация OpenRouter image-модели по префиксу провайдера.
  *
  * Возвращает одну из:
+ *   - `'gemini-nano-banana-3'`
  *   - `'gemini-3.1-flash-image'`
  *   - `'gemini-3-pro-image'`
  *   - `'gemini-2.5-flash-image'`
@@ -118,15 +130,13 @@ export function classifyOpenRouterModel(modelId) {
 
 export function isGeminiOpenRouterModel(modelId) {
     const kind = classifyOpenRouterModel(modelId);
-    return kind === 'gemini-3.1-flash-image'
-        || kind === 'gemini-3-pro-image'
-        || kind === 'gemini-2.5-flash-image';
+    return kind.startsWith('gemini-');
 }
 
 /**
  * Общий whitelist aspect ratios для generic OpenRouter моделей (flux и др.)
  * Документация OpenRouter: эти пресеты маппятся в конкретные размеры на
- * их стороне. 1:4/4:1/1:8/8:1 поддерживает только gemini-3.1-flash-image.
+ * их стороне.
  */
 const OPENROUTER_GENERIC_ASPECTS = Object.freeze(
     ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
@@ -138,7 +148,10 @@ const OPENROUTER_GENERIC_ASPECTS = Object.freeze(
  */
 export function getOpenRouterCapabilities(modelId) {
     const kind = classifyOpenRouterModel(modelId);
-    if (kind === 'gemini-3.1-flash-image' || kind === 'gemini-3-pro-image' || kind === 'gemini-2.5-flash-image') {
+    if (kind === 'gemini-nano-banana-3') {
+        return { ...GEMINI_CAPS[kind], imageSizes: ['1K', '2K', '4K'] };
+    }
+    if (kind.startsWith('gemini-')) {
         return GEMINI_CAPS[kind];
     }
     // flux / sourceful / unknown — aspect_ratio допустим, image_size не передаём.
@@ -288,12 +301,12 @@ export function normalizeQualityForModel(userQuality, modelKind) {
  */
 export function getActiveProviderMaxReferences(settings = getSettings()) {
     const apiType = settings.apiType;
+    if (apiType === 'gemini' || (apiType === 'openai' && isGeminiModel(settings.model))) {
+        return getGeminiCapabilities(settings.model).maxReferences || 0;
+    }
     if (apiType === 'openai' || apiType === 'electronhub') {
         const kind = classifyOpenAIModel(settings.model);
         return getOpenAIModelMaxReferences(kind) || 0;
-    }
-    if (apiType === 'gemini') {
-        return getGeminiCapabilities(settings.model).maxReferences || 0;
     }
     if (apiType === 'openrouter') {
         return getOpenRouterCapabilities(settings.model).maxReferences || 0;

@@ -233,6 +233,7 @@ function buildRequestSnapshot({ prompt, style, references, matchedAdditionalRefs
     const aspectRatio = settings.apiType === 'naistera'
         ? (options?.aspectRatio || settings.naisteraAspectRatio)
         : (options?.aspectRatio || settings.aspectRatio);
+    const novelaiSize = settings.apiType === 'novelai' ? provider.resolveSize(settings, options?.aspectRatio) : null;
 
     const matchedRefsInfo = (Array.isArray(matchedAdditionalRefs) ? matchedAdditionalRefs : []).map((ref) => ({
         name: String(ref?.name || ''),
@@ -254,9 +255,9 @@ function buildRequestSnapshot({ prompt, style, references, matchedAdditionalRefs
             provider: provider?.displayName || settings.apiType,
             apiType: settings.apiType,
             model,
-            aspectRatio,
-            imageSize: options?.imageSize || settings.imageSize || '',
-            size: settings.size || '',
+            aspectRatio: novelaiSize ? (novelaiSize.aspectRatio || '') : aspectRatio,
+            imageSize: novelaiSize ? '' : (options?.imageSize || settings.imageSize || ''),
+            size: novelaiSize ? `${novelaiSize.width}×${novelaiSize.height}` : (settings.size || ''),
             quality: options?.quality || settings.quality || '',
             refInstructionApplied,
         },
@@ -498,6 +499,7 @@ export async function generateImageWithRetry(prompt, style, onStatusUpdate, opti
                 options: {
                     ...options,
                     matchedAdditionalRefs,
+                    referencePrompt: prompt,
                 },
             });
 

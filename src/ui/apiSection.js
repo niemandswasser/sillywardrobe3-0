@@ -9,6 +9,7 @@ import {
     saveSettings,
     iigLog,
     normalizeNaisteraModel,
+    NANO_BANANA_3_IDS,
     normalizeNaisteraVideoFrequency,
     normalizeImageContextCount,
     normalizeConfiguredEndpoint,
@@ -36,6 +37,7 @@ import {
     syncActivePersonaAvatarMode,
 } from '../references.js';
 import { isGeminiModel, fetchModels, resolveActiveProvider } from '../providers.js';
+import { getGeminiCapabilities } from '../providers/caps.js';
 import { DEFAULT_VISION_PROMPT } from '../vision.js';
 import { t } from '../i18n.js';
 import { Popup } from '../../../../../popup.js';
@@ -45,6 +47,29 @@ import { resolveNovelaiModel, getNovelaiModelCapabilities } from '../providers/n
 import { renderParameterHelp, bindParameterHelp } from './parameterHelp.js';
 import { buildExtBlocksPromptRoutingHtml, bindExtBlocksPromptRoutingEvents,
     syncExtBlocksPromptRoutingVisibility } from './extBlocksPrompts.js';
+
+export function syncNanoBananaControls(settings) {
+    const isNaistera = settings.apiType === 'naistera';
+    const select = document.getElementById(isNaistera ? 'iig_naistera_model' : 'iig_model_select');
+    const id = NANO_BANANA_3_IDS[settings.apiType];
+    if (select) {
+        const suggestion = select.querySelector('option[data-nb3]');
+        if (suggestion && suggestion.value !== id && !suggestion.selected) suggestion.remove();
+        if (id && !select.querySelector('option[value="' + id + '"]') && !(isNaistera && select.dataset.loaded)) {
+            const option = new Option('Nano Banana 3 · ' + id, id);
+            option.dataset.nb3 = 'true';
+            select.add(option);
+        }
+    }
+
+    const size = document.getElementById('iig_image_size');
+    if (!size) return;
+    const eightK = size.querySelector('option[value="8K"]');
+    const supports8K = settings.apiType === 'gemini' && getGeminiCapabilities(settings.model).imageSizes?.includes('8K');
+    if (supports8K && !eightK) size.add(new Option('8K', '8K'));
+    if (!supports8K) eightK?.remove();
+    if (settings.imageSize === '8K') size.value = supports8K ? '8K' : 'auto';
+}
 
 export function syncNovelaiModelControls(settings) {
     const caps = getNovelaiModelCapabilities(resolveNovelaiModel(settings));
@@ -473,11 +498,13 @@ export function buildApiSettingsSectionHtml(settings = getSettings()) {
                 </div>
 
                 <div class="flex-row">
-                    <label for="iig_novelai_size">${t`Size`} ${renderParameterHelp(t`Image width, height and aspect ratio. Larger images use more resources and can cost more. Anlas Guard reduces sizes above 1,048,576 total pixels while approximately preserving the aspect ratio.`)}</label>
+                    <label for="iig_novelai_size">${t`Size`} ${renderParameterHelp(t`Unlocked: fit the aspect ratio from the image tag, up to 1,048,576 pixels. Locked or no valid ratio: use the selected size. The aspect lock belongs to the connection profile.`)}</label>
                     <select id="iig_novelai_size" class="flex1">
                         ${NOVELAI_SIZES.map(s => `<option value="${s.value}" ${settings.novelaiSize === s.value ? 'selected' : ''}>${s.text}</option>`).join('')}
                     </select>
-                    <div></div>
+                    <button type="button" id="iig_novelai_size_lock" class="menu_button iig-override-btn ${settings.overrideAspectRatio ? 'iig-override-active' : ''}" aria-pressed="${!!settings.overrideAspectRatio}" title="${t`Lock the selected size and ignore the aspect ratio from the image tag`}" aria-label="${t`Lock the selected size and ignore the aspect ratio from the image tag`}">
+                        <i class="fa-solid fa-lock${settings.overrideAspectRatio ? '' : '-open'}" aria-hidden="true"></i>
+                    </button>
                 </div>
 
                 ${buildNovelaiNegativePresetBlockHtml(settings)}
@@ -619,6 +646,20 @@ export function buildApiSettingsSectionHtml(settings = getSettings()) {
 
 // ----- Connection profiles -----
 
+const aspectLockIds = ['iig_override_aspect_ratio_btn', 'iig_novelai_size_lock'];
+
+function syncAspectLock(settings) {
+    for (const id of aspectLockIds) {
+        const button = document.getElementById(id);
+        if (!button) continue;
+        const locked = Boolean(settings.overrideAspectRatio);
+        button.classList.toggle('iig-override-active', locked);
+        button.setAttribute('aria-pressed', String(locked));
+        const icon = button.querySelector('i');
+        if (icon) icon.className = `fa-solid fa-lock${locked ? '' : '-open'}`;
+    }
+}
+
 /**
  * После `loadConnectionProfile` в settings подменены все connection-поля.
  * Эта функция синхронизирует значения в уже отрисованных DOM-элементах
@@ -662,12 +703,7 @@ function applyProfileValuesToInputs(settings) {
     setVal('iig_aspect_ratio', settings.aspectRatio);
     setVal('iig_image_size', settings.imageSize);
     // Override lock buttons
-    const arBtn = document.getElementById('iig_override_aspect_ratio_btn');
-    if (arBtn) {
-        arBtn.classList.toggle('iig-override-active', settings.overrideAspectRatio);
-        const arIcon = arBtn.querySelector('i');
-        if (arIcon) arIcon.className = `fa-solid fa-lock${settings.overrideAspectRatio ? '' : '-open'}`;
-    }
+    syncAspectLock(settings);
     const isBtn = document.getElementById('iig_override_image_size_btn');
     if (isBtn) {
         isBtn.classList.toggle('iig-override-active', settings.overrideImageSize);
@@ -710,6 +746,7 @@ function applyProfileValuesToInputs(settings) {
 
     setChk('iig_send_char_avatar', settings.sendCharAvatar);
     setChk('iig_send_user_avatar', settings.sendUserAvatar);
+    setChk('iig_library_optional_send', settings.optionalAvatarSending);
     setChk('iig_use_active_persona_avatar', settings.useActiveUserPersonaAvatar);
     setChk('iig_naistera_send_char_avatar', settings.naisteraSendCharAvatar);
     setChk('iig_naistera_send_user_avatar', settings.naisteraSendUserAvatar);
@@ -989,6 +1026,7 @@ export function bindApiSectionEvents(settings, updateVisibility) {
      * announce=true shows a toastr with model count / error.
      */
     async function reloadModelList({ announce = false } = {}) {
+        const requestedApi = settings.apiType;
         const isNaistera = settings.apiType === 'naistera';
         const select = /** @type {HTMLSelectElement|null} */ (document.getElementById(
             isNaistera ? 'iig_naistera_model' : 'iig_model_select',
@@ -997,6 +1035,7 @@ export function bindApiSectionEvents(settings, updateVisibility) {
         btn?.classList.add('loading');
         try {
             const models = await fetchModels();
+            if (settings.apiType !== requestedApi) return [];
             if (select) {
                 let current = isNaistera ? normalizeNaisteraModel(settings.naisteraModel) : (settings.model || '');
                 if (isNaistera && models.length > 0 && !models.includes(current)) {
@@ -1013,7 +1052,9 @@ export function bindApiSectionEvents(settings, updateVisibility) {
                     ...(models.length === 0 && !current ? [`<option value="" selected disabled>${t`-- Select a model --`}</option>`] : []),
                 ];
                 select.innerHTML = optionsHtml.join('');
+                select.dataset.loaded = models.length ? 'true' : '';
                 if (isNaistera) updateVisibility();
+                else syncNanoBananaControls(settings);
             }
             if (announce && models.length > 0) {
                 toastr.success(t`Models found: ${models.length}`, t`Image Generation`);
@@ -1067,14 +1108,13 @@ export function bindApiSectionEvents(settings, updateVisibility) {
         saveSettings();
     });
 
-    document.getElementById('iig_override_aspect_ratio_btn')?.addEventListener('click', () => {
-        settings.overrideAspectRatio = !settings.overrideAspectRatio;
-        const btn = document.getElementById('iig_override_aspect_ratio_btn');
-        btn?.classList.toggle('iig-override-active', settings.overrideAspectRatio);
-        const icon = btn?.querySelector('i');
-        if (icon) icon.className = `fa-solid fa-lock${settings.overrideAspectRatio ? '' : '-open'}`;
-        saveSettings();
-    });
+    for (const id of aspectLockIds) {
+        document.getElementById(id)?.addEventListener('click', () => {
+            settings.overrideAspectRatio = !settings.overrideAspectRatio;
+            syncAspectLock(settings);
+            saveSettings();
+        });
+    }
 
     document.getElementById('iig_image_size')?.addEventListener('change', (e) => {
         settings.imageSize = e.target.value;

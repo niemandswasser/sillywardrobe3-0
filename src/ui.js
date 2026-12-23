@@ -34,6 +34,7 @@ import {
     bindConnectionProfilesEvents,
     bindApiSectionEvents,
     syncNovelaiModelControls,
+    syncNanoBananaControls,
 } from './ui/apiSection.js';
 import {
     buildReferencesSettingsSectionHtml,
@@ -73,6 +74,7 @@ function buildUpdateVisibility(settings) {
         const isVoid = apiType === 'void';
         const isNovelAI = apiType === 'novelai';
         syncNovelaiModelControls(settings);
+        syncNanoBananaControls(settings);
 
         // Поддерживает ли активный провайдер референсы (учитывая модель).
         const provider = resolveActiveProvider(settings);

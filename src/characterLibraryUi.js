@@ -7,6 +7,7 @@ import {
     fetchUserAvatars,
     getCachedUserAvatars,
     getCharacterLibraryEntry,
+    getAvatarMatchKeys,
     getCharacterReferenceKeyForCharacter,
     getActiveCustomCharacterLibraryProfileKey,
     getCurrentCharacterReferenceKey,
@@ -26,6 +27,7 @@ import {
 } from './utils.js';
 import { callVisionApi, DEFAULT_REFERENCE_APPEARANCE_VISION_PROMPT } from './vision.js';
 import { t } from './i18n.js';
+import { appendMatchName } from './matching.js';
 import { Popup } from '../../../../popup.js';
 
 let selectedKind = 'char';
@@ -131,10 +133,10 @@ async function migrateLegacyAvatarLibrary(settings = getSettings()) {
     finally { legacyMigrationPromise = null; }
 }
 
-function getPersonaTitle(avatarFile) {
+function getPersonaTitle(avatarFile, active = false) {
     const context = getContext();
     const configuredName = context?.powerUserSettings?.personas?.[avatarFile];
-    return String(configuredName || avatarFile.replace(/\.[^.]+$/, '') || avatarFile).trim();
+    return String(configuredName || (active && context?.name1) || avatarFile.replace(/\.[^.]+$/, '') || avatarFile).trim();
 }
 
 function getThumbnailUrl(type, file) {
@@ -195,7 +197,7 @@ async function getUserEntities(settings = getSettings()) {
     for (const avatarFile of avatars) {
         const key = getUserReferenceKeyForAvatar(avatarFile);
         const libraryEntry = getCharacterLibraryEntry('user', key, settings, { create: false });
-        const fallbackTitle = getPersonaTitle(avatarFile);
+        const fallbackTitle = getPersonaTitle(avatarFile, key === activeKey);
         entities.set(key, {
             kind: 'user',
             key,
@@ -216,7 +218,7 @@ async function getUserEntities(settings = getSettings()) {
         const entry = getCharacterLibraryEntry('user', key, settings, { create: false });
         const avatarFile = key.replace(/^avatar:/, '');
         const custom = entry?.custom === true || key.startsWith('custom:');
-        const fallbackTitle = custom ? (entry?.displayName || t`Persona`) : getPersonaTitle(avatarFile);
+        const fallbackTitle = custom ? (entry?.displayName || t`Persona`) : getPersonaTitle(avatarFile, key === activeKey);
         entities.set(key, {
             kind: 'user',
             key,
@@ -319,11 +321,14 @@ function buildEditorHtml(entity, entry) {
                 </div>
             </div>
 
-            <label class="iig-library-trigger-field">
-                <span>${t`Avatar match keys`}</span>
-                <input type="text" class="text_pole iig-library-trigger-keywords" value="${sanitizeForHtml(entry.triggerKeywords)}" placeholder="Elon, Erica, Luka">
-                <small>${t`Comma-separated aliases. In optional mode, this avatar is sent only when the prompt contains one of them.`}</small>
-            </label>
+            <div class="iig-library-trigger-field">
+                <div class="iig-library-alias-header">
+                    <label for="iig_library_trigger_keywords">${t`Avatar match keys`}</label>
+                    <button type="button" class="menu_button iig-library-add-name"><i class="fa-solid fa-plus" aria-hidden="true"></i> ${t`Add name`}</button>
+                </div>
+                <input type="text" id="iig_library_trigger_keywords" class="text_pole iig-library-trigger-keywords" value="${sanitizeForHtml(getAvatarMatchKeys(entity.kind, entity.key, entry))}" placeholder="Elon, Erica, Luka">
+                <small>${t`The name is filled in by default. Edit it, add aliases separated by commas, or clear the field to disable matching.`}</small>
+            </div>
 
             <label class="iig-library-trigger-field iig-library-tags-field">
                 <span>${t`Tags`}</span>
@@ -376,7 +381,7 @@ export function buildCharacterLibraryBodyHtml(settings = getSettings()) {
                     <input type="checkbox" id="iig_library_optional_send" ${settings.optionalAvatarSending === true ? 'checked' : ''}>
                     <span>${t`Optional avatar sending`}</span>
                 </label>
-                <p class="hint">${t`When enabled, allowed character and persona avatars are not sent by default. Each avatar is sent only when its match key appears in the image prompt.`}</p>
+                <p class="hint">${t`Only the avatars and outfits of participants whose keys appear in the image prompt are sent. Use “Add name” to keep your aliases and add the selected name.`}</p>
             </div>
             <div class="iig-library-toolbar">
                 <div class="iig-library-tabs" role="tablist">
@@ -713,7 +718,10 @@ export function bindCharacterLibraryEvents(settings = getSettings()) {
         const state = getActiveEditor(settings);
         if (!state) return;
         if (target.classList.contains('iig-library-display-name')) state.entry.displayName = target.value;
-        if (target.classList.contains('iig-library-trigger-keywords')) state.entry.triggerKeywords = target.value;
+        if (target.classList.contains('iig-library-trigger-keywords')) {
+            state.entry.triggerKeywords = target.value;
+            state.entry.triggerKeywordsEdited = true;
+        }
         if (target.classList.contains('iig-library-tags')) {
             state.entry.tags = [...new Set(target.value.split(',').map((tag) => tag.trim()).filter(Boolean))];
         }
@@ -808,6 +816,17 @@ export function bindCharacterLibraryEvents(settings = getSettings()) {
 
         const state = getActiveEditor(settings);
         if (!state) return;
+        if (target.closest('.iig-library-add-name')) {
+            const field = state.editor.querySelector('.iig-library-trigger-keywords');
+            const nameField = state.editor.querySelector('.iig-library-display-name');
+            const name = nameField.value.trim() || (state.entry.custom ? '' : nameField.placeholder.trim());
+            const aliases = appendMatchName(field.value, name);
+            if (aliases !== field.value) {
+                field.value = aliases;
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            return;
+        }
         const activeProfileButton = target.closest('.iig-library-profile-active');
         if (activeProfileButton) {
             const isActive = getActiveCustomCharacterLibraryProfileKey(state.kind, settings) === state.key;

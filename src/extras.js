@@ -30,9 +30,10 @@ import { findFirstMatchKeyword } from './matching.js';
 import {
     collectCharacterLibraryReferences,
     getReferenceImage,
+    referenceImageMimeType,
     shouldSendCharacterLibraryReference,
     activeCharacterLibraryEntryMatchesPrompt,
-    activeCharacterLibraryEntryMatchesPromptAsync,
+    getCurrentUserReferenceKey,
     getActiveCustomCharacterLibraryProfileKey,
 } from './references.js';
 
@@ -180,10 +181,22 @@ export function getMatchedNpcs(prompt) {
 
 export { swUpdatePromptInjection as updateWardrobeInjection };
 
-export async function getWardrobeAvatarOverrideBase64(side, settings = getSettings()) {
+// A custom library profile does not own the active ST card's or persona's clothes.
+// Apply the same gate to images, descriptions and a try-on used in place of a face.
+function outfitAllowed(kind, prompt, settings) {
+    if (!settings.optionalAvatarSending && !settings.optionalWardrobeSending) return true;
+    if (getActiveCustomCharacterLibraryProfileKey(kind, settings)) return false;
+    return activeCharacterLibraryEntryMatchesPrompt(kind, prompt, settings);
+}
+
+export async function getWardrobeAvatarOverrideBase64(side, settings = getSettings(), prompt = '') {
     const normalized = side === 'bot' ? 'bot' : 'user';
     const libraryKind = normalized === 'bot' ? 'char' : 'user';
     if (getActiveCustomCharacterLibraryProfileKey(libraryKind, settings)) return null;
+    if (normalized === 'user' && (settings.optionalWardrobeSending || settings.optionalAvatarSending)) {
+        await getCurrentUserReferenceKey(settings);
+    }
+    if (!outfitAllowed(libraryKind, prompt, settings)) return null;
     if (!isActiveOutfitTryOn(normalized)) return null;
     return await getActiveOutfitBase64(normalized);
 }
@@ -197,9 +210,9 @@ export async function collectAvatarReferences(side, format = 'base64', prompt = 
     const normalized = side === 'bot' ? 'bot' : 'user';
     const kind = normalized === 'bot' ? 'char' : 'user';
     if (!await shouldSendCharacterLibraryReference(kind, prompt, settings)) return [];
-    const override = await getWardrobeAvatarOverrideBase64(normalized, settings);
+    const override = await getWardrobeAvatarOverrideBase64(normalized, settings, prompt);
     if (override) {
-        return [format === 'dataUrl' ? `data:image/png;base64,${override}` : override];
+        return [format === 'dataUrl' ? `data:${referenceImageMimeType(override)};base64,${override}` : override];
     }
     const refs = await collectCharacterLibraryReferences(kind, format, settings);
     return refs.map(getReferenceImage).filter(Boolean);
@@ -376,7 +389,7 @@ export async function collectExtraReferences(prompt, format = 'base64', settings
 export async function collectExtraReferenceObjects(prompt, format = 'base64', settings = getSettings()) {
     const refs = [];
 
-    const wrap = (b64) => format === 'dataUrl' ? `data:image/png;base64,${b64}` : b64;
+    const wrap = (b64) => format === 'dataUrl' ? `data:${referenceImageMimeType(b64)};base64,${b64}` : b64;
 
     if (settings.autoDetectNames !== false) {
         for (const npc of getMatchedNpcs(prompt)) {
@@ -386,13 +399,11 @@ export async function collectExtraReferenceObjects(prompt, format = 'base64', se
     }
 
     // Wardrobe v4: send active outfit images as references
-    const [botOutfitAllowed, userOutfitAllowed] = settings.optionalWardrobeSending !== true
-        ? [true, true]
-        : await Promise.all([
-            activeCharacterLibraryEntryMatchesPromptAsync('char', prompt, settings),
-            activeCharacterLibraryEntryMatchesPromptAsync('user', prompt, settings),
-        ]);
-    if (settings.optionalWardrobeSending === true) {
+    const matchOwners = settings.optionalAvatarSending || settings.optionalWardrobeSending;
+    if (matchOwners) await getCurrentUserReferenceKey(settings);
+    const botOutfitAllowed = outfitAllowed('char', prompt, settings);
+    const userOutfitAllowed = outfitAllowed('user', prompt, settings);
+    if (matchOwners) {
         iigLog('INFO', `Wardrobe alias match: character=${botOutfitAllowed}, persona=${userOutfitAllowed}`);
     }
 
@@ -420,9 +431,8 @@ export async function collectExtraReferenceObjects(prompt, format = 'base64', se
  *
  * Возвращает массив строк (каждая — отдельный блок), готовых к join('\n\n').
  */
-export function buildExtraPromptBlocks(prompt) {
+export function buildExtraPromptBlocks(prompt, settings = getSettings()) {
     const context = SillyTavern.getContext();
-    const settings = getSettings();
     const blocks = [];
 
     if (settings.autoDetectNames !== false) {
@@ -434,13 +444,13 @@ export function buildExtraPromptBlocks(prompt) {
 
     if (settings.injectAvatarAppearanceToGeneration) {
         const charAva = getActiveAvatarItem('char', settings);
-        if (charAva?.appearance) {
+        if (charAva?.appearance && (!settings.optionalAvatarSending || activeCharacterLibraryEntryMatchesPrompt('char', prompt, settings))) {
             const charName = context.characters?.[context.characterId]?.name || 'Character';
             blocks.push(`[${charName} looks like: ${charAva.appearance}]`);
         }
 
         const userAva = getActiveAvatarItem('user', settings);
-        if (userAva?.appearance) {
+        if (userAva?.appearance && (!settings.optionalAvatarSending || activeCharacterLibraryEntryMatchesPrompt('user', prompt, settings))) {
             const userName = context.name1 || 'User';
             blocks.push(`[${userName} looks like: ${userAva.appearance}]`);
         }
@@ -449,10 +459,8 @@ export function buildExtraPromptBlocks(prompt) {
     // Wardrobe v4: add outfit descriptions
     const charName = context.characters?.[context.characterId]?.name || 'Character';
     const userName = context.name1 || 'User';
-    const botOutfitAllowed = settings.optionalWardrobeSending !== true
-        || activeCharacterLibraryEntryMatchesPrompt('char', prompt, settings);
-    const userOutfitAllowed = settings.optionalWardrobeSending !== true
-        || activeCharacterLibraryEntryMatchesPrompt('user', prompt, settings);
+    const botOutfitAllowed = outfitAllowed('char', prompt, settings);
+    const userOutfitAllowed = outfitAllowed('user', prompt, settings);
     const botDesc = botOutfitAllowed ? getActiveOutfitDescription('bot') : '';
     if (botDesc) {
         blocks.push(`[OUTFIT LOCK — keep unchanged: ${charName} is currently wearing: ${botDesc}. Always use this exact outfit when writing image prompts for ${charName}.]`);

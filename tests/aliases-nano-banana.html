@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../characterLibrary.css">
+<style>*{box-sizing:border-box}body{margin:0}main{width:var(--width);max-width:570px;padding:12px}</style>
+<script type="importmap">
+{"imports":{"/popup.js":"data:text/javascript,export const Popup = {};","/scripts/personas.js":"data:text/javascript,export const user_avatar='Z.png';"}}
+</script>
+<pre id="result">running</pre>
+<main><div id="iig_characters_section"></div><div id="api"></div></main>
+<script type="module">
+const $ = selector => document.querySelector(selector);
+const assert = (condition, message) => { if (!condition) throw Error(message); };
+const ctx = {
+    name1: 'Zach', powerUserSettings: { personas: { 'Z.png': 'Zach' } },
+    characterId: 0, characters: [{ name: 'Ethan', avatar: 'E.png' }],
+    extensionSettings: {}, saveSettingsDebounced() {}, getRequestHeaders: () => ({}),
+};
+window.SillyTavern = { getContext: () => ctx };
+window.fetch = async url => Response.json(url === '/api/avatars/get' ? ['Z.png'] : { models: [] });
+try {
+    $('main').style.setProperty('--width', new URL(location).searchParams.get('panelWidth') + 'px');
+    const lib = await import('../src/characterLibraryUi.js');
+    const api = await import('../src/ui/apiSection.js');
+    const { getSettings, NANO_BANANA_3_IDS: ids } = await import('../src/settings.js');
+    const settings = Object.assign(getSettings(), { apiType: 'gemini', model: 'nano-banana-2', apiKey: '' });
+    $('#iig_characters_section').innerHTML = lib.buildCharacterLibraryBodyHtml(settings);
+    lib.bindCharacterLibraryEvents(settings);
+    await lib.renderCharacterLibrary(settings);
+    $('#iig_library_optional_send').click();
+    assert(settings.optionalAvatarSending, 'optional sending');
+    for (const [kind, name] of [['char', 'Ethan'], ['user', 'Zach']]) {
+        $('[data-library-tab="' + kind + '"]').click();
+        await new Promise(resolve => setTimeout(resolve, 50));
+        const keys = () => $('.iig-library-trigger-keywords');
+        const edit = value => {
+            keys().value = value;
+            keys().dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        assert(keys().value === name, 'default alias for ' + kind);
+        edit('Alias ' + kind);
+        await lib.renderCharacterLibrary(settings);
+        assert(keys().value === 'Alias ' + kind, 'edited keys lost on render');
+        edit('');
+        await lib.renderCharacterLibrary(settings);
+        assert(keys().value === '', 'cleared keys restored on render');
+        const button = $('.iig-library-add-name');
+        assert(button.textContent.trim() === 'Добавить имя', 'button translation');
+        const rect = button.getBoundingClientRect();
+        assert(rect.width && rect.right <= $('main').getBoundingClientRect().right, 'button overflow');
+        button.click();
+        button.querySelector('i').click();
+        assert($('.iig-library-trigger-keywords').value === name, 'alias for ' + kind);
+    }
+    $('#api').innerHTML = api.buildApiSettingsSectionHtml(settings);
+    const sync = () => api.syncNanoBananaControls(settings);
+    api.bindApiSectionEvents(settings, sync);
+    sync();
+    const lock = $('#iig_novelai_size_lock');
+    lock.click();
+    assert(settings.overrideAspectRatio && lock.getAttribute('aria-pressed') === 'true', 'NovelAI size lock');
+    $('#iig_override_aspect_ratio_btn').click();
+    assert(!settings.overrideAspectRatio && lock.getAttribute('aria-pressed') === 'false', 'profile lock sync');
+    const select = $('#iig_model_select');
+    assert(select.value === 'nano-banana-2', 'selected model changed');
+    select.value = ids.gemini;
+    select.dispatchEvent(new Event('change'));
+    assert(settings.model === ids.gemini && $('#iig_image_size option[value="8K"]'), 'Gemini model or resolution');
+    settings.apiType = 'openrouter';
+    sync();
+    assert([...select.options].some(o => o.value === ids.openrouter), 'OpenRouter model');
+    assert(!$('#iig_image_size option[value="8K"]'), '8K on wrong provider');
+    settings.apiType = 'naistera';
+    sync();
+    assert([...$('#iig_naistera_model').options].some(o => o.value === ids.naistera), 'Naistera model');
+    $('#result').textContent = 'PASS: default, edited, cleared and restored aliases, NovelAI lock, model controls and resolution';
+} catch (error) {
+    $('#result').textContent = String(error.stack || error);
+}
+</script>
